@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { BeatTracker } from '../public/beat-tracker.js';
+import { inputLatency } from '../public/mic-support.js';
 
 const SR = 44100;
 // Convención de DJ (Virtual DJ, etc.): la salsa a 190 pasos/min se lee 95 BPM
@@ -54,15 +55,27 @@ function synthSalsa({ bpm, seconds, offset = 0.37, seed = 1 }) {
   return { audio: out, beatTimes: (n) => offset + n * beat };
 }
 
-function run({ bpm, seconds, minBpm, maxBpm, audio: given }) {
+// conteo fluido: números consecutivos, tiempos crecientes y separados entre
+// ½ y 1½ período (5 % de tolerancia), también justo después de una corrección
+function checkFlow(prev, beat, period) {
+  if (!prev) return;
+  assert.equal(beat.idx, prev.idx + 1, `número salteado o repetido en ${beat.t.toFixed(2)} s`);
+  const d = beat.t - prev.t;
+  assert.ok(d > 0 && d >= 0.5 * period * 0.95 && d <= 1.5 * period * 1.05,
+    `intervalo de ${(d * 1000).toFixed(0)} ms (período ${(period * 1000).toFixed(0)} ms) en ${beat.t.toFixed(2)} s`);
+}
+
+function run({ bpm, seconds, minBpm, maxBpm, audio: given, perturb, delay = 0, latency }) {
   const { proc, ctx, messages } = loadProcessor();
   const synth = given ? { audio: given } : synthSalsa({ bpm, seconds });
   const { audio, beatTimes } = synth;
   const range = minBpm ? { minBpm, maxBpm } : {};
-  const tracker = new BeatTracker({ frameDur: 512 / SR, ...range });
+  const tracker = new BeatTracker({ frameDur: 512 / SR, latency, ...range });
   const beats = [];
   const periods = [];
+  const pauses = [];
   let locks = 0;
+  let clock = null, prev = null;
   const block = 128;
   let nextAnalysis = 0.25;
   for (let i = 0; i + block <= audio.length; i += block) {
@@ -70,22 +83,31 @@ function run({ bpm, seconds, minBpm, maxBpm, audio: given }) {
     proc.process([[audio.subarray(i, i + block)]]);
     while (messages.length) {
       const m = messages.shift();
-      if (m.type !== 'init') tracker.push(m);
+      // delay: el micrófono entrega el audio tarde (los frames llegan corridos)
+      if (m.type !== 'init') tracker.push({ ...m, t: m.t + delay });
     }
     const now = (i + block) / SR;
     if (now >= nextAnalysis) {
       nextAnalysis += 0.25;
-      if (tracker.step(now).event === 'lock') { beats.length = 0; locks++; }
+      if (perturb && tracker.clock && now >= perturb.at && !perturb.done) {
+        perturb.done = true;
+        tracker.clock.next += perturb.dt(tracker.clock.period);
+      }
+      const r = tracker.step(now);
+      if (r.event === 'lock') { beats.length = 0; locks++; }
+      assert.equal(r.paused, tracker.paused);
+      pauses.push({ now, paused: tracker.paused });
       if (tracker.clock) periods.push({ now, bpm: 60 / tracker.clock.period });
     }
-    const c = tracker.clock;
-    while (c && c.next <= now) {
-      beats.push({ t: c.next, idx: c.index++ });
-      c.next += c.period;
+    if (tracker.clock !== clock) { clock = tracker.clock; prev = null; }
+    for (const b of tracker.emit(now)) {
+      checkFlow(prev, b, clock.period);
+      beats.push({ ...b, period: clock.period });
+      prev = b;
     }
   }
   const acc = tracker.barAccents(beats);
-  return { tracker, beats, acc, beatTimes, beat: 60 / bpm, periods, locks };
+  return { tracker, beats, acc, beatTimes, beat: 60 / bpm, periods, pauses, locks };
 }
 
 for (const bpm of [165, 190, 215]) {
@@ -153,7 +175,7 @@ test('dentro de un tema el BPM se afina y queda quieto', () => {
   assert.ok(Math.abs(late.at(-1) - 95) < 0.15, `BPM final ${late.at(-1).toFixed(2)} (debería ser 95.00)`);
 });
 
-test('un break sin percusión no pierde el conteo', () => {
+function breakSong() {
   const a = synthSalsa({ bpm: 190, seconds: 18 }).audio;
   const brk = new Float32Array(SR * 6);
   for (let i = 0; i < brk.length; i++) {
@@ -163,11 +185,47 @@ test('un break sin percusión no pierde el conteo', () => {
   // la vuelta sigue en el mismo compás que antes del break
   const beat = 60 / 190;
   const back = synthSalsa({ bpm: 190, seconds: 16, offset: (0.37 + Math.ceil((24 - 0.37) / beat) * beat) - 24 }).audio;
-  const { periods, locks, beats } = run({ bpm: 190, audio: concat(a, brk, back) });
+  return { beat, ...run({ bpm: 190, audio: concat(a, brk, back) }) };
+}
+
+test('un break sin percusión no pierde el conteo', () => {
+  const { beat, periods, locks, beats } = breakSong();
   assert.equal(locks, 1, `se re-enganchó ${locks - 1} veces`);
   assert.ok(Math.abs(periods.at(-1).bpm - 95) < 1, `BPM final ${periods.at(-1).bpm.toFixed(1)}`);
   const err = phaseErr(beats, 0.37, beat, 30);
   assert.ok(err < 0.035, `error de fase tras el break ${(err * 1000).toFixed(0)} ms`);
+});
+
+test('break: pausa de escucha, cuenta parejo y se realinea al volver', () => {
+  const { beat, pauses, locks, beats } = breakSong();
+  assert.equal(locks, 1, `se re-enganchó ${locks - 1} veces`);
+  const inBreak = pauses.filter((p) => p.now >= 19.5 && p.now <= 24);
+  const paused = inBreak.filter((p) => p.paused).length;
+  assert.ok(paused > inBreak.length / 2, `en pausa sólo ${paused} de ${inBreak.length} actualizaciones`);
+  // durante la pausa el reloj no se corrige: intervalos iguales al período
+  const span = beats.filter((b) => b.t >= 19.5 && b.t <= 24);
+  assert.ok(span.length > 5);
+  for (let i = 1; i < span.length; i++) {
+    const d = span[i].t - span[i - 1].t;
+    assert.ok(Math.abs(d - span[i].period) < 1e-6, `intervalo de ${(d * 1000).toFixed(3)} ms en ${span[i].t.toFixed(2)} s`);
+  }
+  // vuelve la salsa a los 24 s: sale de la pausa antes de los 26 s
+  const resumed = pauses.find((p) => p.now > 24 && !p.paused);
+  assert.ok(resumed && resumed.now < 26, `salió de la pausa en ${resumed?.now.toFixed(2)} s`);
+  const late = beats.filter((b) => b.t > 27);
+  assert.ok(late.length > 5);
+  const maxErr = Math.max(...late.map((b) => { const n = Math.round((b.t - 0.37) / beat); return Math.abs(b.t - (0.37 + n * beat)); }));
+  assert.ok(maxErr < 0.035, `error de fase después de 27 s ${(maxErr * 1000).toFixed(0)} ms`);
+});
+
+test('pausa de escucha: updateClock no corrige fase ni tempo', () => {
+  const tracker = new BeatTracker({ frameDur: 512 / SR });
+  const P = 0.6;
+  tracker.clock = { period: P, next: 10, index: 5, age: 30, last: 9.4 };
+  tracker.paused = true;
+  tracker.updateClock({ conf: 0.5, period: 0.62, lastBeat: 9.32, instPeriod: P, instConf: 0.5, autoPeriod: P }, 9.6);
+  assert.equal(tracker.clock.next, 10);
+  assert.equal(tracker.clock.period, P);
 });
 
 test('tema nuevo después de un silencio: recalcula el tempo', () => {
@@ -265,4 +323,123 @@ test('caso real: Virtual DJ dice 104.68 → la app tiene que dar 104.68 (no 209 
   const late = periods.filter((p) => p.now > 15).map((p) => p.bpm);
   assert.ok(Math.min(...late) > 102 && Math.max(...late) < 107, 'nunca debería pasar por 140 ni 209');
   assert.equal(locks, 1);
+});
+
+// ---------- corrección de fase en vivo ----------
+
+// error contra la grilla del reloj (un tiempo de cada dos pasos) con la fase
+// en la que estaba enganchado antes de la perturbación
+function gridErr(beats, beatTimes, step, before) {
+  const P = 2 * step;
+  const ref = beats.filter((b) => b.t < before).slice(-6);
+  const odd = ref.filter((b) => ((Math.round((b.t - beatTimes(0)) / step) % 2) + 2) % 2 === 1).length > ref.length / 2;
+  const t0 = beatTimes(0) + (odd ? step : 0);
+  return (t) => { const n = Math.round((t - t0) / P); return t - (t0 + n * P); };
+}
+
+for (const [name, dt] of [['+0.08 s', () => 0.08], ['-0.08 s', () => -0.08]]) {
+  test(`corrimiento chico (${name}) corregido en el próximo tiempo`, () => {
+    const { tracker, beats, beatTimes, beat, locks } = run({ bpm: 190, seconds: 26, perturb: { at: 20, dt } });
+    assert.equal(locks, 1);
+    const err = gridErr(beats, beatTimes, beat, 20);
+    const P = tracker.clock.period;
+    const late = beats.filter((b) => b.t > 20 + 0.25 + P + 0.05);
+    assert.ok(late.length > 5);
+    const maxErr = Math.max(...late.map((b) => Math.abs(err(b.t))));
+    assert.ok(maxErr < 0.035, `error de fase máx ${(maxErr * 1000).toFixed(0)} ms`);
+  });
+}
+
+test('medio tiempo corrido: se confirma un tiempo y se corrige', () => {
+  const { tracker, beats, beatTimes, beat, locks } = run({ bpm: 190, seconds: 26, perturb: { at: 20, dt: (P) => P / 2 } });
+  assert.equal(locks, 1);
+  const err = gridErr(beats, beatTimes, beat, 20);
+  const P = tracker.clock.period;
+  const confirming = beats.filter((b) => b.t > 20 && b.t <= 20 + P);
+  assert.ok(confirming.some((b) => Math.abs(err(b.t)) > 0.2 * P), 'no debería corregir antes de confirmar');
+  const late = beats.filter((b) => b.t > 20 + 0.25 + 2 * P + 0.05);
+  const maxErr = Math.max(...late.map((b) => Math.abs(err(b.t))));
+  assert.ok(maxErr < 0.035, `error de fase máx ${(maxErr * 1000).toFixed(0)} ms`);
+});
+
+test('un desfase grande aislado no mueve el reloj', () => {
+  const tracker = new BeatTracker({ frameDur: 512 / SR });
+  const P = 0.6;
+  tracker.clock = { period: P, next: 10, index: 5, age: 30, last: 9.4 };
+  const est = (lastBeat) => ({ conf: 0.5, period: P, lastBeat, instPeriod: P, instConf: 0.5, autoPeriod: P });
+  // desfase de clock.next respecto de la grilla original (10 + n·P)
+  const shift = () => { const d = (tracker.clock.next - 10) / P; return (d - Math.round(d)) * P; };
+  const at = (now, lastBeat) => { tracker.emit(now); tracker.updateClock(est(lastBeat), now); };
+  at(9.5, 9.4);
+  at(9.75, 9.65); // aislado: un cuarto de tiempo corrido
+  at(10.0, 9.4);
+  at(10.25, 9.4);
+  assert.ok(Math.abs(shift()) < 1e-9, `se movió ${shift()}`);
+
+  // sostenido durante un período: ahora sí se corrige, en el próximo tiempo
+  at(10.5, 9.65);
+  at(10.75, 9.65);
+  at(11.0, 9.65);
+  assert.ok(Math.abs(shift()) < 1e-9, 'todavía no se confirmó');
+  at(11.25, 9.65);
+  assert.ok(Math.abs(shift() - 0.25) < 1e-9, `desfase ${shift()}`);
+  assert.ok(Math.abs(tracker.clock.next - 12.05) < 1e-9, `next = ${tracker.clock.next}`);
+});
+
+test('corrección chica: entera, sin volver atrás del último tiempo + ½ período', () => {
+  const tracker = new BeatTracker({ frameDur: 512 / SR });
+  const P = 0.6;
+  const est = (lastBeat) => ({ conf: 0.5, period: P, lastBeat, instPeriod: P, instConf: 0.5, autoPeriod: P });
+  tracker.clock = { period: P, next: 10, index: 5, age: 30, last: 9.4 };
+  tracker.updateClock(est(9.4 + 0.005), 9.6); // zona muerta
+  assert.equal(tracker.clock.next, 10);
+  tracker.updateClock(est(9.4 - 0.08), 9.6);
+  assert.ok(Math.abs(tracker.clock.next - 9.92) < 1e-9);
+  tracker.clock = { period: P, next: 10, index: 5, age: 30, last: 9.4 };
+  tracker.updateClock(est(9.4 - 0.1), 9.95); // ya pasó 9.9: no lo pone en el pasado
+  assert.ok(tracker.clock.next >= 9.95);
+});
+
+// ---------- compensación de la demora ----------
+
+// error con signo (tiempo emitido − golpe real más cercano) de los tiempos
+// emitidos después de 12 s
+const signedErrs = (beats, beatTimes, beat) => beats.filter((b) => b.t > 12).map((b) => {
+  const n = Math.round((b.t - beatTimes(0)) / beat);
+  return b.t - beatTimes(n);
+});
+const mean = (xs) => xs.reduce((a, b) => a + b, 0) / xs.length;
+
+for (const bpm of [165, 190, 215]) {
+  test(`sin sesgo de la ventana de análisis a ${bpm} pasos/min`, () => {
+    const { beats, beatTimes, beat } = run({ bpm, seconds: 25 });
+    const errs = signedErrs(beats, beatTimes, beat);
+    assert.ok(errs.length > 10);
+    const bias = mean(errs), maxErr = Math.max(...errs.map(Math.abs));
+    assert.ok(Math.abs(bias) < 0.01, `sesgo medio ${(bias * 1000).toFixed(1)} ms`);
+    assert.ok(maxErr < 0.035, `error máx ${(maxErr * 1000).toFixed(0)} ms`);
+  });
+}
+
+test('latencia del micrófono compensada (frames 50 ms tarde)', () => {
+  const { beats, beatTimes, beat } = run({ bpm: 190, seconds: 25, delay: 0.05, latency: 0.05 });
+  const bias = mean(signedErrs(beats, beatTimes, beat));
+  assert.ok(Math.abs(bias) < 0.01, `sesgo medio ${(bias * 1000).toFixed(1)} ms`);
+});
+
+test('latencia de entrada: settings del micrófono + un bloque del worklet', () => {
+  const block = 128 / 48000;
+  assert.ok(Math.abs(inputLatency({ latency: 0.02 }, 48000) - (0.02 + block)) < 1e-12);
+  assert.equal(inputLatency({}, 48000), block);
+  assert.equal(inputLatency({ latency: NaN }, 48000), block);
+  assert.equal(inputLatency({ latency: 0.9 }, 48000), block);
+  assert.equal(inputLatency({ latency: -0.1 }, 48000), block);
+  assert.equal(inputLatency(undefined, 48000), block);
+});
+
+test('la interfaz avisa la pausa de escucha y la vuelta del pulso', () => {
+  const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  assert.match(app, /pausa de escucha/);
+  assert.match(app, /\bpaused\b[^]*setStatus\('En pausa de escucha/);
+  assert.match(app, /Volvió el pulso/);
 });

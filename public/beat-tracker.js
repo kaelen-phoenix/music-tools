@@ -5,9 +5,13 @@
 //     ACUMULADA desde que empezó el tema: al principio se mueve rápido y
 //     cada vez se afina más. Dentro de un tema el tempo no se recalcula de cero.
 //  2. Fase: filtro "comb" — qué desplazamiento alinea mejor un tren de pulsos
-//     con ese período sobre los ataques recientes. Se sigue corrigiendo siempre
-//     (poquito), porque un error mínimo de tempo se acumula.
-//  3. Reloj: sigue contando en cortes/breaks del tema (no se pierde el conteo).
+//     con ese período sobre los ataques recientes. Se corrige entera en el
+//     próximo tiempo sin emitir (un desfase grande, después de confirmarlo
+//     durante un tiempo), sin repetir ni saltear números.
+//     La fase se afina por debajo de un frame y se compensa la demora de la
+//     ventana de análisis y del micrófono (opción `latency`).
+//  3. Reloj: sigue contando en cortes/breaks del tema (no se pierde el conteo);
+//     sin un pulso claro reciente queda en "pausa de escucha" y no se corrige.
 //     Sólo se vuelve a calcular con un tema nuevo: silencio de 2 s, resetSong(),
 //     o un tempo distinto claro durante ~8 s seguidos.
 //  4. "El 1": heurística sobre los acentos de graves en cada posición del
@@ -49,10 +53,11 @@ export class BeatTracker {
     harmonics: [1, 0.5, 0.25], // peso del pulso y de sus múltiplos 2x y 4x
     subdivision: 1, // bonus si el pulso tiene su subdivisión (el doble) marcada
     windowSec: 8,
+    latency: 0, // s: demora del audio de entrada (micrófono) a compensar
   };
 
   constructor(opts = {}) {
-    const { frameDur, minBpm, maxBpm, preferBpm, priorOctaves, harmonics, subdivision, windowSec } = { ...BeatTracker.DEFAULTS, ...opts };
+    const { frameDur, minBpm, maxBpm, preferBpm, priorOctaves, harmonics, subdivision, windowSec, latency = 0 } = { ...BeatTracker.DEFAULTS, ...opts };
     this.subdivision = subdivision;
     this.frameDur = frameDur;
     this.preferBpm = preferBpm;
@@ -71,6 +76,16 @@ export class BeatTracker {
     this.silenceRel = 0.08; // silencio = menos del 8 % del volumen típico del tema
     this.silenceSec = 2; // silencio que se toma como "terminó el tema"
     this.songLevel = 0; // volumen típico (promedio lento), para el umbral relativo
+    // el pico del flux de un golpe cae un poco antes del golpe (la ventana de
+    // 2048 muestras ya lo "ve" antes de que llegue a su centro): se compensa
+    // (calibrado con la señal sintética: ~0.6 de un salto de 512 muestras)
+    this.analysisDelay = 0.6 * frameDur;
+    this.latency = latency; // s: demora de entrada (micrófono), se resta a cada frame
+    this.phaseDeadZone = 0.008; // s: errores de fase menores se ignoran (evita temblequeo)
+    this.pauseWindow = 1.5; // s de audio reciente para saber si el pulso sigue claro
+    this.pauseContrast = 2.5; // ataque en los tiempos / flux medio mínimo de un pulso claro
+    this.pauseStrength = 0.2; // ... y al menos esta fracción del ataque típico del tema
+    this.resumeUpdates = 2; // actualizaciones claras seguidas para salir de la pausa
     this.coastUpdates = 40; // ~10 s sin pulso claro antes de soltar el conteo
     this.tgMemory = 160; // memoria del tempo acumulado (~40 s de análisis)
     this.settleUpdates = 40; // ~10 s afinando libremente; después el tempo queda fijo
@@ -80,20 +95,23 @@ export class BeatTracker {
 
   /** Olvida el tempo acumulado: empieza un tema nuevo desde el tiempo `from`. */
   resetSong(from = this.t[this.t.length - 1] ?? null) {
-    this.clock = null; // { period, next, index, age }
+    this.clock = null; // { period, next, index, age, last }
     this.tempogram = null;
     this.tgCount = 0;
     this.songStart = from;
     this.disagree = 0;
     this.lowConf = 0;
     this.silentFor = 0;
-    this.phaseJumps = 0;
+    this.phaseCand = null; // desfase grande en observación: { err, since }
     this.autoPeriod = null;
     this.trackLag = null; // tempo del tema (en frames), fijo una vez afinado
     this.rethink = 0;
     this.relock = false;
     this.beatObs = []; // tiempos de beat observados, para afinar el BPM con decimales
     this.precise = false;
+    this.paused = false; // pausa de escucha: sin pulso claro reciente, cuenta sin corregir
+    this.clearFor = 0;
+    this.pulseRef = null; // ataque típico en los tiempos del tema (promedio lento)
   }
 
   setRange(minBpm, maxBpm) {
@@ -108,7 +126,8 @@ export class BeatTracker {
   }
 
   push({ t, flux, low, rms }) {
-    this.t.push(t);
+    // el audio llegó `latency` tarde: el golpe sonó antes de lo que dice el frame
+    this.t.push(t - this.latency);
     this.flux.push(flux);
     this.low.push(low);
     this.rms.push(rms);
@@ -129,6 +148,40 @@ export class BeatTracker {
     let s = 0;
     for (let i = this.rms.length - n; i < this.rms.length; i++) s += this.rms[i];
     return s / n;
+  }
+
+  /**
+   * Qué tan marcado está el pulso AHORA: ataque promedio (flux menos la media
+   * de la ventana) cerca de los tiempos del reloj de los últimos ~1.5 s, y su
+   * contraste contra esa media. null si todavía no alcanza el audio.
+   */
+  recentPulse() {
+    const c = this.clock;
+    const n = this.t.length;
+    if (!c || n < 2) return null;
+    const tLast = this.t[n - 1];
+    const from = lowerBound(this.t, tLast - this.pauseWindow);
+    let mean = 0;
+    for (let i = from; i < n; i++) mean += this.flux[i];
+    mean /= Math.max(1, n - from);
+    // tolerante a un corrimiento de hasta ¼ de tiempo (el que el reloj todavía
+    // tiene que corregir): el mejor de varios desplazamientos de la grilla
+    const tol = 0.08 * c.period;
+    let strength = -Infinity;
+    for (const o of [-0.25, -0.125, 0, 0.125, 0.25]) {
+      let s = 0, k = 0;
+      let b = c.next + o * c.period;
+      b -= Math.ceil((b - (tLast - tol)) / c.period) * c.period;
+      for (; b - tol >= this.t[from]; b -= c.period) {
+        let pk = 0;
+        for (let i = lowerBound(this.t, b - tol); i < n && this.t[i] <= b + tol; i++) pk = Math.max(pk, this.flux[i]);
+        s += pk - mean;
+        k++;
+      }
+      if (k) strength = Math.max(strength, s / k);
+    }
+    if (strength === -Infinity) return null;
+    return { strength, contrast: strength / (mean + 1e-9) };
   }
 
   /** Envelope de onsets: flux menos su media local, rectificado y sin media. */
@@ -244,14 +297,43 @@ export class BeatTracker {
       if (s > bestPhiS) { bestPhiS = s; bestPhi = phi; }
     }
     const period = lagF * this.frameDur;
-    const lastBeat = this.t[n - 1] - bestPhi * this.frameDur;
+    const lastBeat = this.t[n - 1] - this.refinePhase(env, P, bestPhi) * this.frameDur + this.analysisDelay;
     const instConf = Math.max(0, at(Math.round(instLagF)) / ac[0]);
     return { bpm: 60 / period, period, lastBeat, conf, instPeriod: instLagF * this.frameDur, instConf, autoPeriod: this.autoPeriod };
   }
 
   /**
+   * Afina la fase del peine (en frames desde el final de la ventana, con
+   * decimales): busca el pico de cada diente cerca de donde lo puso el peine y
+   * ajusta una recta (pesos 0.85^k) a esas posiciones. Así un período apenas
+   * corrido no arrastra el último tiempo hacia los viejos, y no queda
+   * redondeado a un frame entero.
+   */
+  refinePhase(env, P, phi) {
+    const L = env.length;
+    let sw = 0, sk = 0, sx = 0, skk = 0, skx = 0;
+    let w = 1;
+    for (let k = 0; ; k++, w *= 0.85) {
+      const c = Math.round(L - 1 - phi - k * P);
+      if (c < 4) break;
+      let j = c;
+      for (let i = Math.max(1, c - 3); i <= Math.min(L - 2, c + 3); i++) if (env[i] > env[j]) j = i;
+      if (j < 1 || j > L - 2 || env[j] <= 0) continue;
+      const a = env[j - 1], b = env[j], d = env[j + 1];
+      const den = a - 2 * b + d;
+      const x = L - 1 - (den < 0 ? j + (0.5 * (a - d)) / den : j); // frames antes del final
+      const ww = w * b;
+      sw += ww; sk += ww * k; sx += ww * x; skk += ww * k * k; skx += ww * k * x;
+    }
+    const det = sw * skk - sk * sk;
+    if (!(sw > 0) || det <= 1e-9 * sw * sw) return phi;
+    const x0 = (sx * skk - sk * skx) / det; // la recta en k = 0: el último tiempo
+    return Math.abs(x0 - phi) <= 3 ? x0 : phi;
+  }
+
+  /**
    * Un paso de análisis (llamar ~4 veces por segundo).
-   * Devuelve { event: 'lock' | 'lost' | null, est, silent }.
+   * Devuelve { event: 'lock' | 'lost' | null, est, silent, paused }.
    */
   step(now, dt = 0.25) {
     const lvl = this.level();
@@ -259,14 +341,34 @@ export class BeatTracker {
       this.silentFor += dt;
       if (this.silentFor >= this.silenceSec && (this.clock || this.tempogram)) {
         this.resetSong();
-        return { event: 'lost', est: null, silent: true };
+        return { event: 'lost', est: null, silent: true, paused: false };
       }
-      return { event: null, est: null, silent: true };
+      return { event: null, est: null, silent: true, paused: this.paused };
     }
     this.silentFor = 0;
     this.songLevel = this.songLevel ? 0.98 * this.songLevel + 0.02 * lvl : lvl;
     const est = this.estimate();
-    return { event: this.updateClock(est, now), est, silent: false };
+    this.updatePause();
+    const event = this.updateClock(est, now);
+    return { event, est, silent: false, paused: this.paused };
+  }
+
+  /**
+   * Pausa de escucha: si en el audio reciente no hay ataques claros en los
+   * tiempos del reloj (break, sólo voces, ruido), se sigue contando parejo sin
+   * corregir. No alcanza con est.conf: mira 8 s y todavía tiene la música de antes.
+   */
+  updatePause() {
+    const p = this.clock ? this.recentPulse() : null;
+    if (!p) { this.paused = false; this.clearFor = 0; return; }
+    const clear = p.contrast >= this.pauseContrast && (this.pulseRef == null || p.strength >= this.pauseStrength * this.pulseRef);
+    if (!clear) {
+      this.paused = true;
+      this.clearFor = 0;
+      return;
+    }
+    this.pulseRef = this.pulseRef == null ? p.strength : 0.95 * this.pulseRef + 0.05 * p.strength;
+    if (this.paused && ++this.clearFor >= this.resumeUpdates) this.paused = false;
   }
 
   /**
@@ -308,7 +410,7 @@ export class BeatTracker {
     if (!this.clock) {
       let next = est.lastBeat;
       while (next < now) next += est.period;
-      this.clock = { period: est.period, next, index: 0, age: 0 };
+      this.clock = { period: est.period, next, index: 0, age: 0, last: null };
       this.disagree = 0;
       this.beatObs = [];
       return 'lock';
@@ -316,6 +418,9 @@ export class BeatTracker {
 
     const c = this.clock;
     c.age++;
+
+    // pausa de escucha: el reloj sigue con el último tempo, sin corregir nada
+    if (this.paused) return null;
 
     // pulso poco claro (break, sólo pads, ruido): seguimos contando sin
     // dejar que eso mueva el tempo ni la fase
@@ -327,28 +432,65 @@ export class BeatTracker {
     this.precise = !!fitted; // BPM exacto (para mostrar con decimales)
     if (fitted) c.period = fitted;
     else c.period += 0.3 * (est.period - c.period);
-    // la fase se sigue corrigiendo siempre, más suave cuando ya está afinado
+    // fase: el error se corrige entero en el próximo tiempo sin emitir
     let err = est.lastBeat - c.next;
     err -= Math.round(err / c.period) * c.period;
     // un salto grande y aislado no es real (p. ej. a medio tempo hay dos fases
-    // igual de buenas): sólo se acepta si se repite ~2 s seguidos
-    if (Math.abs(err) > 0.2 * c.period) {
-      if (++this.phaseJumps < 8) return null;
-      // la fase cambió de verdad: saltar directo (no pasar por posiciones
-      // intermedias, que caerían fuera de tiempo)
-      this.phaseJumps = 0;
+    // igual de buenas): sólo se acepta si se mantiene durante un tiempo
+    if (Math.abs(err) >= 0.2 * c.period) {
+      const cand = this.phaseCand;
+      let diff = cand ? err - cand.err : 0;
+      diff -= Math.round(diff / c.period) * c.period;
+      if (!cand || Math.abs(diff) > 0.1 * c.period) {
+        this.phaseCand = { err, since: now };
+        return null;
+      }
+      if (now - cand.since < c.period) return null;
+      // la fase cambió de verdad
+      this.phaseCand = null;
       this.beatObs = [];
-      c.next += err;
+      this.shiftPhase(err, now);
       return null;
     }
-    this.phaseJumps = 0;
+    this.phaseCand = null;
     // registrar el beat observado con su número de beat en el reloj (ya con tempo fijo)
     if (this.tgCount >= this.settleUpdates) {
       this.beatObs.push({ n: c.index + Math.round((est.lastBeat - c.next) / c.period), t: est.lastBeat });
       if (this.beatObs.length > 160) this.beatObs.shift();
     }
-    c.next += (c.age < 20 ? 0.35 : 0.2) * err;
+    if (Math.abs(err) > this.phaseDeadZone) this.shiftPhase(err, now);
     return null;
+  }
+
+  /**
+   * Mueve el próximo tiempo sin emitir para que quede en fase, sin que el
+   * conteo vuelva atrás ni se apure o se estire más de medio tiempo:
+   * clock.next queda entre max(último + ½ período, now) y último + 1½ período.
+   */
+  shiftPhase(err, now) {
+    const c = this.clock;
+    const P = c.period;
+    const lo = Math.max(c.last != null ? c.last + 0.5 * P : -Infinity, now);
+    const hi = c.last != null ? c.last + 1.5 * P : Infinity;
+    // misma fase, un tiempo antes o después: la que entre en el margen y mueva menos
+    let best = null;
+    for (const k of [0, -1, 1]) {
+      const t = c.next + err + k * P;
+      if (t >= lo && t <= hi && (best == null || Math.abs(t - c.next) < Math.abs(best - c.next))) best = t;
+    }
+    c.next = best ?? Math.min(hi, Math.max(lo, c.next + err));
+  }
+
+  /** Emite los tiempos del reloj hasta `until` (inclusive): [{ t, idx }]. */
+  emit(until) {
+    const c = this.clock;
+    const out = [];
+    while (c && c.next <= until) {
+      out.push({ t: c.next, idx: c.index++ });
+      c.last = c.next;
+      c.next += c.period;
+    }
+    return out;
   }
 
   /** Período por mínimos cuadrados sobre los beats observados (null si no alcanza). */

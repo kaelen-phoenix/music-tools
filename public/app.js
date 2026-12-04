@@ -1,5 +1,5 @@
 import { BeatTracker } from './beat-tracker.js';
-import { micSupportError } from './mic-support.js';
+import { micSupportError, inputLatency } from './mic-support.js';
 
 const $ = (id) => document.getElementById(id);
 const ui = {
@@ -62,6 +62,8 @@ async function start({ file } = {}) {
 
   s.tracker = new BeatTracker({
     frameDur: 512 / ctx.sampleRate,
+    // con micrófono el audio llega tarde (placa + navegador + bloque del worklet)
+    latency: file ? 0 : inputLatency(s.stream.getAudioTracks()[0]?.getSettings?.(), ctx.sampleRate),
   });
   s.worklet.port.onmessage = (e) => {
     if (e.data.type !== 'init') s.tracker.push(e.data);
@@ -97,7 +99,7 @@ async function stop() {
 
 function analyze() {
   const { tracker, ctx } = s;
-  const { event, est, silent } = tracker.step(ctx.currentTime);
+  const { event, est, silent, paused } = tracker.step(ctx.currentTime);
   s.lastEst = est;
 
   if (event === 'lock') {
@@ -114,6 +116,12 @@ function analyze() {
     showBeat(null);
     setStatus(silent ? 'Silencio… el próximo tema se calcula de cero' : 'Escuchando el tema nuevo…');
   }
+  // break, sólo voces o ruido: sigue contando con el último tempo sin corregir
+  if (tracker.clock && !silent && paused !== s.paused) {
+    if (paused) setStatus('En pausa de escucha… sigo contando con el último tempo');
+    else if (s.paused) setStatus('Volvió el pulso: realineando el conteo');
+  }
+  s.paused = !!(tracker.clock && paused);
   if (tracker.clock && !s.announcedStable && tracker.settled() >= 1) {
     s.announcedStable = true;
     setStatus('Tempo estable. Si el “1” no coincide, tocá “Marcar el 1” sobre el 1');
@@ -176,11 +184,8 @@ function tick() {
   s.raf = requestAnimationFrame(tick);
   const { ctx, tracker } = s;
   const now = ctx.currentTime;
-  const c = tracker.clock;
 
-  while (c && c.next <= now + LOOKAHEAD) {
-    const beat = { t: c.next, idx: c.index++ };
-    c.next += c.period;
+  for (const beat of tracker.emit(now + LOOKAHEAD)) {
     s.beats.push(beat);
     if (s.beats.length > 64) s.beats.shift();
     const at = beat.t + displayOffset();
