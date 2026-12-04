@@ -24,7 +24,7 @@
 
     <div class="stage">
       <section class="counter">
-        <div id="status" class="status">Presioná “Usar micrófono” para empezar</div>
+        <div id="status" class="status">Elegí la fuente y presioná “Empezar”</div>
         <div id="big" class="big">–</div>
         <div id="cells" class="cells">
           <span>1</span><span>2</span><span>3</span><span class="pause">4</span>
@@ -39,7 +39,12 @@
       </section>
 
       <aside class="side">
-        <button id="btnMic" class="primary">Usar micrófono</button>
+        <select id="source" title="De dónde se escucha la música">
+          <option value="mic" selected>Micrófono</option>
+          <option value="display">Audio del dispositivo</option>
+        </select>
+        <small id="sourceHint" class="hint" hidden></small>
+        <button id="btnMic" class="primary">Empezar</button>
         <label class="file">
           Probar con un archivo
           <input id="fileInput" type="file" accept="audio/*" />
