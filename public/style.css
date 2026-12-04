@@ -11,6 +11,9 @@
 
 * { box-sizing: border-box; }
 
+/* toda la app entra en la pantalla, sin scroll */
+html, body { height: 100vh; height: 100dvh; overflow: hidden; }
+
 body {
   margin: 0;
   background: var(--bg);
@@ -18,12 +21,15 @@ body {
   font: 16px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
 }
 
-main { max-width: 920px; margin: 0 auto; padding: 24px 16px 48px; display: grid; gap: 16px; }
+main {
+  max-width: 1100px; margin: 0 auto; padding: 12px 16px;
+  height: 100vh; height: 100dvh; overflow: hidden;
+  display: grid; grid-template-rows: auto auto minmax(0, 1fr) auto; gap: 10px;
+}
 
-header h1 { margin: 0; font-size: 28px; letter-spacing: 0.02em; }
-.sub { margin: 4px 0 0; color: var(--muted); }
-
-.controls { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+header { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+header h1 { margin: 0; font-size: 24px; letter-spacing: 0.02em; }
+.sub { margin: 0; color: var(--muted); font-size: 14px; }
 
 button, .file {
   font: inherit;
@@ -38,14 +44,22 @@ button:disabled { opacity: 0.4; cursor: default; }
 button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
 .file input { display: none; }
 
+/* contador y barra lateral, siempre lado a lado */
+.stage { display: grid; grid-template-columns: minmax(0, 1fr) 200px; gap: 10px; min-height: 0; }
+.side { display: flex; flex-direction: column; gap: 6px; min-height: 0; overflow-y: auto; }
+.side button, .side .file { padding: 6px 10px; font-size: 13px; border-radius: 6px; text-align: center; }
+
 
 .counter {
   background: var(--panel);
   border-radius: 16px;
-  padding: 20px;
+  padding: 12px;
   display: grid;
   justify-items: center;
-  gap: 12px;
+  align-content: center;
+  gap: 10px;
+  min-height: 0;
+  overflow: hidden;
 }
 .status { color: var(--muted); min-height: 1.4em; text-align: center; }
 
@@ -76,17 +90,18 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 .cells span.on { background: var(--accent); color: #fff; }
 .cells span.pause.on { background: #3a322c; color: var(--muted); }
 
-.readout { display: flex; gap: 20px; color: var(--muted); font-size: 14px; flex-wrap: wrap; justify-content: center; }
+.readout { display: flex; gap: 6px 20px; color: var(--muted); font-size: 14px; flex-wrap: wrap; justify-content: center; }
 .readout b { color: var(--text); font-variant-numeric: tabular-nums; }
 
-.tap { padding: 14px 28px; font-size: 18px; }
+.side .tap { padding: 8px 10px; font-size: 14px; font-weight: 600; }
 kbd { font-size: 12px; border: 1px solid #555; border-radius: 4px; padding: 1px 5px; margin-left: 6px; color: var(--muted); }
 
-canvas { width: 100%; height: 140px; background: var(--panel); border-radius: 12px; }
+canvas { display: block; width: 100%; height: 110px; background: var(--panel); border-radius: 12px; }
 
-.settings { background: var(--panel); border-radius: 12px; padding: 12px 16px; }
+.settings { background: var(--panel); border-radius: 8px; padding: 6px 10px; font-size: 13px; }
 .settings summary { cursor: pointer; font-weight: 600; }
-.settings label { display: grid; gap: 4px; margin-top: 12px; font-size: 14px; color: var(--muted); }
+.settings label { display: grid; gap: 4px; margin-top: 8px; font-size: 12px; color: var(--muted); }
+.settings select { max-width: 100%; }
 .settings label.check { display: flex; gap: 8px; align-items: center; }
 .settings input[type="number"] { width: 72px; }
 .settings input, .settings select { font: inherit; }
@@ -101,16 +116,25 @@ audio { width: 100%; }
 .bpm-big span { font-size: 20px; font-weight: 700; color: var(--muted); }
 
 /* celular */
-main { padding-top: max(24px, env(safe-area-inset-top)); padding-bottom: max(48px, env(safe-area-inset-bottom)); }
+main { padding-top: max(12px, env(safe-area-inset-top)); padding-bottom: max(12px, env(safe-area-inset-bottom)); }
 button, .tap { touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
 @media (max-width: 520px) {
-  main { padding-left: 12px; padding-right: 12px; gap: 12px; }
-  header h1 { font-size: 22px; }
-  .sub { font-size: 14px; }
+  main { padding-left: 8px; padding-right: 8px; gap: 8px; }
+  header h1 { font-size: 20px; }
+  .sub { display: none; }
+  .stage { grid-template-columns: minmax(0, 1fr) 104px; gap: 6px; }
+  .counter { padding: 8px 6px; gap: 6px; }
+  .side button, .side .file { padding: 6px 4px; font-size: 12px; }
   .big { font-size: 120px; min-height: 120px; }
   .cells { gap: 4px; }
-  .cells span { font-size: 18px; padding: 10px 0; }
-  .tap { width: 100%; padding: 18px; font-size: 20px; }
+  .cells span { font-size: 18px; padding: 8px 0; }
+  .side .tap { padding: 10px 4px; font-size: 13px; }
+  .readout { font-size: 12px; gap: 2px 10px; }
   kbd { display: none; }
-  canvas { height: 90px; }
+  canvas { height: 64px; }
+}
+/* pantallas bajitas (celular acostado): se achica lo que rodea al conteo */
+@media (max-height: 500px) {
+  header { display: none; }
+  canvas { height: 48px; }
 }
