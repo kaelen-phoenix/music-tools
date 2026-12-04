@@ -65,7 +65,8 @@ function checkFlow(prev, beat, period) {
     `intervalo de ${(d * 1000).toFixed(0)} ms (período ${(period * 1000).toFixed(0)} ms) en ${beat.t.toFixed(2)} s`);
 }
 
-function run({ bpm, seconds, minBpm, maxBpm, audio: given, perturb, delay = 0, latency }) {
+// switchAt: { at, delay, latency } — cambio de fuente en caliente (otra demora)
+function run({ bpm, seconds, minBpm, maxBpm, audio: given, perturb, delay = 0, latency, switchAt }) {
   const { proc, ctx, messages } = loadProcessor();
   const synth = given ? { audio: given } : synthSalsa({ bpm, seconds });
   const { audio, beatTimes } = synth;
@@ -80,6 +81,12 @@ function run({ bpm, seconds, minBpm, maxBpm, audio: given, perturb, delay = 0, l
   let nextAnalysis = 0.25;
   for (let i = 0; i + block <= audio.length; i += block) {
     ctx.currentTime = i / SR;
+    if (switchAt && !switchAt.done && i / SR >= switchAt.at) {
+      switchAt.done = true;
+      switchAt.clockBefore = tracker.clock;
+      delay = switchAt.delay;
+      tracker.changeSource({ latency: switchAt.latency });
+    }
     proc.process([[audio.subarray(i, i + block)]]);
     while (messages.length) {
       const m = messages.shift();
@@ -425,6 +432,60 @@ test('latencia del micrófono compensada (frames 50 ms tarde)', () => {
   const { beats, beatTimes, beat } = run({ bpm: 190, seconds: 25, delay: 0.05, latency: 0.05 });
   const bias = mean(signedErrs(beats, beatTimes, beat));
   assert.ok(Math.abs(bias) < 0.01, `sesgo medio ${(bias * 1000).toFixed(1)} ms`);
+});
+
+// ---------- cambio de fuente ----------
+
+test('changeSource conserva el reloj y el tempo y vacía el historial', () => {
+  const tracker = new BeatTracker({ frameDur: 512 / SR, latency: 0.05 });
+  for (let i = 0; i < 50; i++) tracker.push({ t: i * 0.01, flux: 1, low: 1, rms: 0.1 });
+  tracker.clock = { period: 0.6, next: 10, index: 12, age: 30, last: 9.4 };
+  tracker.tempogram = new Float32Array([0.1, 0.5, 0.2]);
+  tracker.tgCount = 60;
+  tracker.trackLag = 26.5;
+  tracker.beatObs = [{ n: 1, t: 1 }];
+  tracker.songLevel = 0.2;
+  tracker.pulseRef = 3;
+  tracker.silentFor = 0.5;
+  tracker.lowConf = 4;
+  tracker.phaseCand = { err: 0.2, since: 9 };
+  const clock = tracker.clock, tempogram = tracker.tempogram;
+  tracker.changeSource({ latency: 0.01 });
+  assert.equal(tracker.clock, clock);
+  assert.deepEqual(tracker.clock, { period: 0.6, next: 10, index: 12, age: 30, last: 9.4 });
+  assert.equal(tracker.tempogram, tempogram);
+  assert.deepEqual([...tracker.tempogram], [...new Float32Array([0.1, 0.5, 0.2])]);
+  assert.equal(tracker.tgCount, 60);
+  assert.equal(tracker.trackLag, 26.5);
+  assert.deepEqual(tracker.beatObs, [{ n: 1, t: 1 }]);
+  for (const k of ['t', 'flux', 'low', 'rms']) assert.equal(tracker[k].length, 0, k);
+  assert.equal(tracker.latency, 0.01);
+  assert.equal(tracker.paused, true);
+  assert.equal(tracker.phaseCand, null);
+  assert.equal(tracker.songLevel, 0);
+  assert.equal(tracker.pulseRef, null);
+  assert.equal(tracker.silentFor, 0);
+  assert.equal(tracker.lowConf, 0);
+  tracker.push({ t: 20, flux: 1, low: 1, rms: 0.1 });
+  assert.equal(tracker.t[0], 20 - 0.01);
+});
+
+test('cambio de micrófono a audio del dispositivo: el conteo sigue y se realinea', () => {
+  const sw = { at: 14, delay: 128 / SR, latency: 128 / SR };
+  const { tracker, beats, beatTimes, beat, locks } = run({ bpm: 190, seconds: 30, delay: 0.05, latency: 0.05, switchAt: sw });
+  assert.ok(sw.done);
+  assert.equal(locks, 1, `se re-enganchó ${locks - 1} veces`);
+  assert.ok(sw.clockBefore, 'debería estar contando antes del cambio');
+  assert.equal(tracker.clock, sw.clockBefore, 'el reloj debería ser el mismo');
+  const est = 60 / tracker.clock.period;
+  assert.ok(Math.abs(est - 95) / 95 < 0.02, `BPM estimado ${est.toFixed(1)} vs 95`);
+  const errs = beats.filter((b) => b.t > 24).map((b) => {
+    const n = Math.round((b.t - beatTimes(0)) / beat);
+    return b.t - beatTimes(n);
+  });
+  assert.ok(errs.length > 5);
+  const bias = mean(errs);
+  assert.ok(Math.abs(bias) < 0.015, `sesgo medio ${(bias * 1000).toFixed(1)} ms`);
 });
 
 test('latencia de entrada: settings del micrófono + un bloque del worklet', () => {
