@@ -1,0 +1,12 @@
+{
+  "name": "tiempo",
+  "version": "0.1.0",
+  "description": "Escucha por micrófono, identifica el tema y marca los tiempos de salsa (1 2 3 · 5 6 7 ·)",
+  "type": "module",
+  "private": true,
+  "engines": { "node": ">=21.7" },
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test test/"
+  }
+}

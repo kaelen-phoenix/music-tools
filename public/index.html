@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Tiempo · contador de salsa</title>
+  <meta name="theme-color" content="#14110f" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Tiempo" />
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
+  <link rel="icon" href="icons/icon-192.png" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Tiempo</h1>
+      <p class="sub">Escucha la música y cuenta los pasos de salsa: 1 2 3 · 5 6 7 ·</p>
+    </header>
+
+    <section class="controls">
+      <button id="btnMic" class="primary">Usar micrófono</button>
+      <label class="file">
+        Probar con un archivo
+        <input id="fileInput" type="file" accept="audio/*" />
+      </label>
+      <button id="btnStop" disabled>Detener</button>
+    </section>
+
+
+    <section class="counter">
+      <div id="status" class="status">Presioná “Usar micrófono” para empezar</div>
+      <div id="big" class="big">–</div>
+      <div id="cells" class="cells">
+        <span>1</span><span>2</span><span>3</span><span class="pause">4</span>
+        <span>5</span><span>6</span><span>7</span><span class="pause">8</span>
+      </div>
+      <div class="bpm-big"><b id="bpm">–</b><span>BPM</span></div>
+      <div class="readout">
+        <span>tempo <b id="settled">–</b></span>
+        <span>confianza <b id="conf">–</b></span>
+        <span>“1”: <b id="oneMode">auto</b></span>
+      </div>
+      <div class="controls">
+        <button id="btnNewSong" title="Olvida el tempo y lo calcula de cero">Nuevo tema</button>
+      </div>
+      <div class="controls">
+        <button id="btnTap" class="tap" disabled>Marcar el 1 <kbd>espacio</kbd></button>
+        <button id="btnAuto" hidden>Volver a “1” automático</button>
+      </div>
+    </section>
+
+    <canvas id="scope" width="900" height="140"></canvas>
+
+    <details class="settings">
+      <summary>Ajustes</summary>
+      <label>Cómo detectar el “1” automáticamente
+        <select id="oneHeuristic">
+          <option value="downbeat">Genérico: el acento de bajo cae en el 1</option>
+          <option value="tumbao">Salsa: el acento de bajo/conga cae en el 4 (tumbao)</option>
+        </select>
+      </label>
+      <label>Ajuste de latencia: <b id="offsetVal">0</b> ms
+        <input id="offset" type="range" min="-250" max="250" step="5" value="0" />
+      </label>
+      <label class="check"><input id="click" type="checkbox" /> Clic audible en cada tiempo (usar auriculares, si no el micrófono lo escucha)</label>
+    </details>
+
+    <audio id="player" controls hidden></audio>
+  </main>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

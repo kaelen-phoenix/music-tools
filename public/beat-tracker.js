@@ -1,0 +1,398 @@
+// Seguimiento de tempo y fase a partir del onset envelope (sin dependencias,
+// funciona igual en el navegador y en Node para tests).
+//
+//  1. Tempo: autocorrelación del envelope de los últimos ~8 s (con armónicos),
+//     ACUMULADA desde que empezó el tema: al principio se mueve rápido y
+//     cada vez se afina más. Dentro de un tema el tempo no se recalcula de cero.
+//  2. Fase: filtro "comb" — qué desplazamiento alinea mejor un tren de pulsos
+//     con ese período sobre los ataques recientes. Se sigue corrigiendo siempre
+//     (poquito), porque un error mínimo de tempo se acumula.
+//  3. Reloj: sigue contando en cortes/breaks del tema (no se pierde el conteo).
+//     Sólo se vuelve a calcular con un tema nuevo: silencio de 2 s, resetSong(),
+//     o un tempo distinto claro durante ~8 s seguidos.
+//  4. "El 1": heurística sobre los acentos de graves en cada posición del
+//     compás (experimental; el usuario puede fijarlo con "Marcar el 1").
+
+const lowerBound = (arr, x) => {
+  let lo = 0, hi = arr.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (arr[mid] < x) lo = mid + 1; else hi = mid;
+  }
+  return lo;
+};
+
+/** Índice (fraccionario, por interpolación parabólica) del máximo de arr. */
+const peak = (arr) => {
+  let best = 0;
+  for (let i = 1; i < arr.length; i++) if (arr[i] > arr[best]) best = i;
+  if (best > 0 && best < arr.length - 1) {
+    const a = arr[best - 1], b = arr[best], c = arr[best + 1];
+    const den = a - 2 * b + c;
+    if (den < 0) return best + (0.5 * (a - c)) / den;
+  }
+  return best;
+};
+
+/** Como peak(), pero buscando sólo entre los índices lo..hi. */
+const peakIn = (arr, lo, hi) => {
+  const a = Math.max(0, Math.floor(lo)), b = Math.min(arr.length - 1, Math.ceil(hi));
+  return a + peak(arr.subarray(a, b + 1));
+};
+
+export class BeatTracker {
+  static DEFAULTS = {
+    minBpm: 60,
+    maxBpm: 200,
+    preferBpm: 100, // centro de la preferencia: convención de software de DJ (salsa ≈ 90–110)
+    priorOctaves: 0.5, // qué tan fuerte es esa preferencia (menos = más fuerte)
+    harmonics: [1, 0.5, 0.25], // peso del pulso y de sus múltiplos 2x y 4x
+    subdivision: 1, // bonus si el pulso tiene su subdivisión (el doble) marcada
+    windowSec: 8,
+  };
+
+  constructor(opts = {}) {
+    const { frameDur, minBpm, maxBpm, preferBpm, priorOctaves, harmonics, subdivision, windowSec } = { ...BeatTracker.DEFAULTS, ...opts };
+    this.subdivision = subdivision;
+    this.frameDur = frameDur;
+    this.preferBpm = preferBpm;
+    this.priorOctaves = priorOctaves;
+    this.harmonics = harmonics;
+    this.minBpm = minBpm;
+    this.maxBpm = maxBpm;
+    this.windowSec = windowSec;
+    this.t = [];
+    this.flux = [];
+    this.low = [];
+    this.rms = [];
+    this.minConf = 0.08;
+    this.trustConf = 0.25; // confianza mínima para que una estimación corrija el reloj
+    this.silenceRms = 0.002; // piso absoluto de silencio
+    this.silenceRel = 0.08; // silencio = menos del 8 % del volumen típico del tema
+    this.silenceSec = 2; // silencio que se toma como "terminó el tema"
+    this.songLevel = 0; // volumen típico (promedio lento), para el umbral relativo
+    this.coastUpdates = 40; // ~10 s sin pulso claro antes de soltar el conteo
+    this.tgMemory = 160; // memoria del tempo acumulado (~40 s de análisis)
+    this.settleUpdates = 40; // ~10 s afinando libremente; después el tempo queda fijo
+    this.songChangeUpdates = 80; // ~20 s de otro tempo claro = otro tema
+    this.resetSong();
+  }
+
+  /** Olvida el tempo acumulado: empieza un tema nuevo desde el tiempo `from`. */
+  resetSong(from = this.t[this.t.length - 1] ?? null) {
+    this.clock = null; // { period, next, index, age }
+    this.tempogram = null;
+    this.tgCount = 0;
+    this.songStart = from;
+    this.disagree = 0;
+    this.lowConf = 0;
+    this.silentFor = 0;
+    this.phaseJumps = 0;
+    this.autoPeriod = null;
+    this.trackLag = null; // tempo del tema (en frames), fijo una vez afinado
+    this.rethink = 0;
+    this.relock = false;
+    this.beatObs = []; // tiempos de beat observados, para afinar el BPM con decimales
+    this.precise = false;
+  }
+
+  setRange(minBpm, maxBpm) {
+    this.minBpm = minBpm;
+    this.maxBpm = maxBpm;
+    this.resetSong(null); // con otro rango sirve todo el audio ya escuchado
+  }
+
+  /** Cuánto se afinó el tempo de este tema (0..1). */
+  settled() {
+    return Math.min(1, this.tgCount / 40);
+  }
+
+  push({ t, flux, low, rms }) {
+    this.t.push(t);
+    this.flux.push(flux);
+    this.low.push(low);
+    this.rms.push(rms);
+    const max = Math.ceil((this.windowSec * 2) / this.frameDur);
+    if (this.t.length > max * 1.5) {
+      const cut = this.t.length - max;
+      this.t.splice(0, cut);
+      this.flux.splice(0, cut);
+      this.low.splice(0, cut);
+      this.rms.splice(0, cut);
+    }
+  }
+
+  /** Nivel de señal de los últimos ~0.5 s (para detectar silencio). */
+  level() {
+    const n = Math.min(this.rms.length, Math.round(0.5 / this.frameDur));
+    if (!n) return 0;
+    let s = 0;
+    for (let i = this.rms.length - n; i < this.rms.length; i++) s += this.rms[i];
+    return s / n;
+  }
+
+  /** Envelope de onsets: flux menos su media local, rectificado y sin media. */
+  envelope(L) {
+    const n = this.flux.length;
+    const start = n - L;
+    const half = Math.max(1, Math.round(0.08 / this.frameDur));
+    const env = new Float32Array(L);
+    // media móvil con suma acumulada
+    const cum = new Float64Array(L + 1);
+    for (let i = 0; i < L; i++) cum[i + 1] = cum[i] + this.flux[start + i];
+    for (let i = 0; i < L; i++) {
+      const a = Math.max(0, i - half);
+      const b = Math.min(L, i + half + 1);
+      const mean = (cum[b] - cum[a]) / (b - a);
+      env[i] = Math.max(0, this.flux[start + i] - mean);
+    }
+    let m = 0;
+    for (let i = 0; i < L; i++) m += env[i];
+    m /= L;
+    for (let i = 0; i < L; i++) env[i] -= m;
+    return env;
+  }
+
+  /** Estima { bpm, period, lastBeat, conf, instPeriod } (tempo acumulado del tema). */
+  estimate() {
+    const fps = 1 / this.frameDur;
+    const n = this.flux.length;
+    let L = Math.min(n, Math.round(this.windowSec * fps));
+    if (this.songStart != null) L = Math.min(L, n - lowerBound(this.t, this.songStart));
+    if (L < 3 * fps) return null;
+    const env = this.envelope(L);
+
+    const minLag = Math.ceil((60 * fps) / this.maxBpm);
+    const maxLag = Math.ceil((60 * fps) / this.minBpm);
+    const acLen = Math.min(L - 1, 4 * maxLag + 2);
+    const ac = new Float32Array(acLen + 1);
+    for (let lag = 0; lag <= acLen; lag++) {
+      let s = 0;
+      for (let i = lag; i < L; i++) s += env[i] * env[i - lag];
+      ac[lag] = s / (L - lag);
+    }
+    if (ac[0] <= 1e-9) return null;
+
+    const at = (x) => (x <= acLen ? ac[x] : 0);
+    // el pulso y sus múltiplos (2x, 4x): un pulso real se repite a lo largo del compás
+    const [h1, h2, h4] = this.harmonics;
+    const atF = (x) => { const i = Math.floor(x), f = x - i; return (1 - f) * at(i) + f * at(i + 1); };
+    // + subdivisión: el pulso real tiene corcheas marcadas en el medio; un ritmo
+    // cruzado (p. ej. 4:3, típico de la percusión latina) no
+    const score = (lag) => h1 * at(lag) + h2 * at(2 * lag) + h4 * at(4 * lag) + this.subdivision * atF(lag / 2);
+
+    // puntaje de esta ventana, normalizado (partes fuertes y suaves pesan igual)
+    const nl = maxLag - minLag + 1;
+    const sc = new Float32Array(nl);
+    for (let i = 0; i < nl; i++) sc[i] = Math.max(0, score(minLag + i) / ac[0]);
+
+    // acumulado del tema: promedio con peso 1/n (rápido al principio, después
+    // cada vez más firme), con memoria máxima tgMemory
+    if (!this.tempogram || this.tempogram.length !== nl) {
+      this.tempogram = new Float32Array(nl);
+      this.tgCount = 0;
+    }
+    this.tgCount = Math.min(this.tgCount + 1, this.tgMemory);
+    const g = 1 / this.tgCount;
+    for (let i = 0; i < nl; i++) this.tempogram[i] += g * (sc[i] - this.tempogram[i]);
+
+    // preferencia suave por tempos habituales: resuelve mitad/doble sin prohibir nada
+    const fpm = 60 * fps;
+    const prior = (i) => Math.exp(-0.5 * (Math.log2(fpm / (minLag + i) / this.preferBpm) / this.priorOctaves) ** 2);
+    const pick = this.tempogram.map((v, i) => v * prior(i));
+
+    // los primeros ~10 s el tempo se afina libremente; después queda FIJO para
+    // el tema: sólo se sigue dentro de ±4 % y nunca salta a otro candidato
+    const globalLagF = minLag + peak(pick);
+    let autoLagF = globalLagF;
+    if (this.trackLag != null && this.tgCount >= this.settleUpdates) {
+      autoLagF = minLag + peakIn(this.tempogram, this.trackLag * 0.96 - minLag, this.trackLag * 1.04 - minLag);
+      // ¿se fijó mal? sólo se corrige si otro tempo es claramente más fuerte
+      // (×1.25) durante ~15 s seguidos; si no, se mantiene el del tema
+      const atPick = (lag) => pick[Math.max(0, Math.min(nl - 1, Math.round(lag - minLag)))];
+      const otherTempo = Math.abs(globalLagF / autoLagF - 1) > 0.04;
+      if (otherTempo && atPick(globalLagF) > 1.25 * atPick(autoLagF)) {
+        if (++this.rethink >= 60) {
+          autoLagF = globalLagF;
+          this.rethink = 0;
+          this.relock = true; // el reloj vuelve a enganchar con el tempo corregido
+        }
+      } else {
+        this.rethink = Math.max(0, this.rethink - 2);
+      }
+    }
+    this.trackLag = autoLagF;
+    this.autoPeriod = autoLagF * this.frameDur;
+    const lagF = autoLagF;
+    // lo que sugiere sólo esta ventana (para notar un tema nuevo sin silencio)
+    const instLagF = minLag + peak(sc.map((v, i) => v * prior(i)));
+    const conf = Math.max(0, at(Math.round(lagF)) / ac[0]);
+
+    // fase: peine de pulsos con período lagF anclado al final de la ventana
+    const P = lagF;
+    let bestPhi = 0;
+    let bestPhiS = -Infinity;
+    for (let phi = 0; phi < Math.ceil(P); phi++) {
+      let s = 0;
+      let w = 1;
+      for (let k = 0; ; k++) {
+        const idx = Math.round(L - 1 - phi - k * P);
+        if (idx < 1) break;
+        s += w * Math.max(env[idx - 1], env[idx], idx + 1 < L ? env[idx + 1] : -Infinity);
+        w *= 0.85;
+      }
+      if (s > bestPhiS) { bestPhiS = s; bestPhi = phi; }
+    }
+    const period = lagF * this.frameDur;
+    const lastBeat = this.t[n - 1] - bestPhi * this.frameDur;
+    const instConf = Math.max(0, at(Math.round(instLagF)) / ac[0]);
+    return { bpm: 60 / period, period, lastBeat, conf, instPeriod: instLagF * this.frameDur, instConf, autoPeriod: this.autoPeriod };
+  }
+
+  /**
+   * Un paso de análisis (llamar ~4 veces por segundo).
+   * Devuelve { event: 'lock' | 'lost' | null, est, silent }.
+   */
+  step(now, dt = 0.25) {
+    const lvl = this.level();
+    if (lvl < Math.max(this.silenceRms, this.silenceRel * this.songLevel)) {
+      this.silentFor += dt;
+      if (this.silentFor >= this.silenceSec && (this.clock || this.tempogram)) {
+        this.resetSong();
+        return { event: 'lost', est: null, silent: true };
+      }
+      return { event: null, est: null, silent: true };
+    }
+    this.silentFor = 0;
+    this.songLevel = this.songLevel ? 0.98 * this.songLevel + 0.02 * lvl : lvl;
+    const est = this.estimate();
+    return { event: this.updateClock(est, now), est, silent: false };
+  }
+
+  /**
+   * Actualiza el reloj de tiempos con una estimación.
+   * Devuelve 'lock' cuando arranca/reinicia el conteo, 'lost' si lo pierde.
+   */
+  updateClock(est, now) {
+    if (est && this.tgCount >= this.settleUpdates) {
+      // ¿empezó otro tema sin silencio en el medio? Sólo si durante ~20 s se oye
+      // claramente otro tempo que no sea mitad/doble/3:2/4:3 del actual (esas
+      // relaciones aparecen solas dentro de un mismo tema: secciones, síncopas)
+      const r = est.instPeriod / est.autoPeriod;
+      const related = [1, 2, 0.5, 1.5, 2 / 3, 4 / 3, 0.75, 3, 1 / 3].some((k) => Math.abs(r / k - 1) < 0.05);
+      if (!related && est.instConf > 0.2) {
+        // si el tempo del tema directamente desapareció, cuenta doble (~10 s)
+        this.disagree += est.conf < this.minConf ? 2 : 1;
+        if (this.disagree >= this.songChangeUpdates) {
+          this.resetSong(now - 10); // el tema nuevo ya venía sonando
+          return 'lost';
+        }
+      } else {
+        this.disagree = Math.max(0, this.disagree - 2);
+      }
+    }
+
+    if (this.relock) {
+      this.relock = false;
+      this.clock = null;
+      this.beatObs = [];
+    }
+
+    if (!est || est.conf < this.minConf) {
+      // break, corte o parte suave: seguimos contando con el tempo que ya tenemos
+      if (++this.lowConf >= this.coastUpdates && this.clock) { this.clock = null; return 'lost'; }
+      return null;
+    }
+    this.lowConf = 0;
+
+    if (!this.clock) {
+      let next = est.lastBeat;
+      while (next < now) next += est.period;
+      this.clock = { period: est.period, next, index: 0, age: 0 };
+      this.disagree = 0;
+      this.beatObs = [];
+      return 'lock';
+    }
+
+    const c = this.clock;
+    c.age++;
+
+    // pulso poco claro (break, sólo pads, ruido): seguimos contando sin
+    // dejar que eso mueva el tempo ni la fase
+    if (est.conf < this.trustConf && this.tgCount >= this.settleUpdates) return null;
+
+    // período: el tempo acumulado, y una vez fijo, la recta de los beats
+    // observados (da los decimales exactos, como un software de DJ)
+    const fitted = this.fitPeriod(est.period);
+    this.precise = !!fitted; // BPM exacto (para mostrar con decimales)
+    if (fitted) c.period = fitted;
+    else c.period += 0.3 * (est.period - c.period);
+    // la fase se sigue corrigiendo siempre, más suave cuando ya está afinado
+    let err = est.lastBeat - c.next;
+    err -= Math.round(err / c.period) * c.period;
+    // un salto grande y aislado no es real (p. ej. a medio tempo hay dos fases
+    // igual de buenas): sólo se acepta si se repite ~2 s seguidos
+    if (Math.abs(err) > 0.2 * c.period) {
+      if (++this.phaseJumps < 8) return null;
+      // la fase cambió de verdad: saltar directo (no pasar por posiciones
+      // intermedias, que caerían fuera de tiempo)
+      this.phaseJumps = 0;
+      this.beatObs = [];
+      c.next += err;
+      return null;
+    }
+    this.phaseJumps = 0;
+    // registrar el beat observado con su número de beat en el reloj (ya con tempo fijo)
+    if (this.tgCount >= this.settleUpdates) {
+      this.beatObs.push({ n: c.index + Math.round((est.lastBeat - c.next) / c.period), t: est.lastBeat });
+      if (this.beatObs.length > 160) this.beatObs.shift();
+    }
+    c.next += (c.age < 20 ? 0.35 : 0.2) * err;
+    return null;
+  }
+
+  /** Período por mínimos cuadrados sobre los beats observados (null si no alcanza). */
+  fitPeriod(reference) {
+    const obs = this.beatObs;
+    if (this.tgCount < this.settleUpdates || obs.length < 30) return null;
+    if (obs.at(-1).n - obs[0].n < 16) return null;
+    const fit = (pts) => {
+      let sn = 0, st = 0, snn = 0, snt = 0;
+      for (const { n, t } of pts) { sn += n; st += t; snn += n * n; snt += n * t; }
+      const k = pts.length;
+      const b = (k * snt - sn * st) / (k * snn - sn * sn);
+      return { a: (st - b * sn) / k, b };
+    };
+    // ajuste, descartar lo que no encaja (> 6 % de un beat) y reajustar
+    const first = fit(obs);
+    const good = obs.filter(({ n, t }) => Math.abs(t - (first.a + first.b * n)) < 0.06 * first.b);
+    if (good.length < 24) return null;
+    const period = fit(good).b;
+    return Math.abs(period / reference - 1) < 0.03 ? period : null;
+  }
+
+  /**
+   * Acento de graves promedio en cada posición del compás (índice mod 4).
+   * beats: [{ t, idx }] — tiempos ya emitidos por el reloj.
+   */
+  barAccents(beats) {
+    const sums = [0, 0, 0, 0];
+    const counts = [0, 0, 0, 0];
+    const tLast = this.t[this.t.length - 1];
+    const tol = 0.04;
+    for (const b of beats.slice(-32)) {
+      if (b.t > tLast - tol || b.t < this.t[0] + tol) continue;
+      let i = lowerBound(this.t, b.t - tol);
+      let peak = 0;
+      for (; i < this.t.length && this.t[i] <= b.t + tol; i++) peak = Math.max(peak, this.low[i]);
+      const pos = ((b.idx % 4) + 4) % 4;
+      sums[pos] += peak;
+      counts[pos]++;
+    }
+    if (counts.some((c) => c < 2)) return null;
+    const avg = sums.map((s, i) => s / counts[i]);
+    const order = [0, 1, 2, 3].sort((a, b) => avg[b] - avg[a]);
+    const conf = avg[order[0]] > 0 ? (avg[order[0]] - avg[order[1]]) / avg[order[0]] : 0;
+    return { strongest: order[0], conf, avg };
+  }
+}

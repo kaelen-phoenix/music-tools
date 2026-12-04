@@ -1,0 +1,79 @@
+# Tiempo — contador de salsa por micrófono
+
+App web (Node + navegador) que escucha la música por el micrófono y **marca los pasos de salsa**
+`1 2 3 · 5 6 7 ·` en pantalla. Todo el análisis corre en el navegador: el audio no sale de tu compu.
+
+```bash
+npm start                   # → http://localhost:3000
+npm test                    # test con una señal de salsa sintética
+```
+
+Sin dependencias de npm (requiere Node ≥ 21.7). El micrófono funciona en `localhost`;
+para usarlo desde el celular hace falta HTTPS (p. ej. `cloudflared tunnel` o `ngrok`).
+
+## Cómo funciona
+
+```
+micrófono ─► AudioWorklet (FFT, spectral flux total + graves) ─► BeatTracker ─► reloj ─► UI 1..8
+```
+
+| Parte | Archivo | Qué hace |
+|---|---|---|
+| Servidor | `server.js` | Sólo sirve los archivos de `public/`. |
+| Análisis | `public/onset-processor.js` | AudioWorklet: FFT 2048 / hop 512, flux espectral total y de graves (<180 Hz). |
+| Pulso | `public/beat-tracker.js` | Tempo por autocorrelación (con armónicos), fase por filtro comb, reloj tipo PLL, acentos por posición del compás. |
+| UI | `public/app.js` | Conteo visual, clic opcional, “Marcar el 1”, ÷2/×2, osciloscopio de onsets. |
+
+### El “1”: la parte difícil
+
+Encontrar el **pulso** es un problema resuelto; encontrar **dónde está el 1** (downbeat) en salsa no lo es:
+los modelos genéricos fallan porque el acento de la salsa no cae en el 1 (bajo anticipado, conga en el 4, clave).
+La app usa una heurística: mide los acentos de graves en cada posición del compás y, en modo *tumbao*,
+asume que el acento fuerte cae en el **4** → el siguiente es el 1. Es **experimental**; por eso existe
+**“Marcar el 1”** (o barra espaciadora): tocás una vez sobre el 1 y el conteo queda fijo.
+La ambigüedad 1↔5 (qué compás de los dos empieza la frase) no se resuelve automáticamente.
+
+## Investigación: qué se puede reutilizar
+
+### Detección de tempo / pulso en el navegador
+- [realtime-bpm-analyzer](https://www.npmjs.com/package/realtime-bpm-analyzer) — sin dependencias, BPM en vivo desde micrófono. Sólo da BPM, **no la posición de los tiempos**.
+- [essentia.js](https://mtg.github.io/essentia.js/docs/api/tutorial-2.%20Real-time%20analysis.html) — WASM de Essentia (MTG/UPF); tiene `RhythmExtractor2013`/`BeatTrackerMultiFeature`, más pensados para offline. Buena opción si se quieren features más ricas.
+- [web-audio-beat-detector](https://www.npmjs.com/package/web-audio-beat-detector) — sólo sobre `AudioBuffer` (offline).
+- [@audio/beat](https://github.com/audiojs/beat), [music-tempo](https://npmjs.com/package/music-tempo) (BeatRoot) — beat tracking en JS, no orientados a tiempo real.
+
+Ninguna da pulso **+ fase en vivo** lista para usar, por eso el tracker está escrito a mano (~250 líneas).
+
+### Pulso + downbeat con redes neuronales (siguiente paso para mejorar el “1”)
+- [Beat This!](https://github.com/CPJKU/beat_this) (JKU, ISMIR 2024) — estado del arte en beat+downbeat, offline. Hay un
+  [export ONNX para onnxruntime-web/WebGPU](https://huggingface.co/musetric/beat-this-onnx): correrlo cada ~5 s sobre los últimos ~15 s
+  de micrófono es viable (hay que replicar el mel-espectrograma de entrada).
+- [BeatNet](https://github.com/mjhydri/BeatNet) — beat/downbeat/métrica **online** (Python, red causal + filtro de partículas).
+- [BEAST](https://github.com/WildHoneyPie/BEAST) — beat/downbeat online con transformer en streaming (ICASSP 2024).
+- *Beat Tracking for Salsa Music* (Rapini & Jordanous, LAMIR/ISMIR 2024, [Kent](https://kar.kent.ac.uk/108524)) — dataset de 40 temas
+  de salsa; los modelos re-entrenados con salsa mejoran mucho en beat **y downbeat**. Es la pista más directa para un “1” confiable.
+- [Dataset “Salsa” (TISMIR 2024)](https://doaj.org/article/393c7ce2039d4e8dad5843c4c498a6d7) — 124 temas anotados por expertos (beats).
+- [SalsaAsst (Rutgers)](https://www.winlab.rutgers.edu/~yychen/papers/SalsaAsst-%20Beat%20Counting%20System%20Empowered%20by%20Mobile%20Devices%20to%20Assist%20Salsa%20Dancers.pdf) — paper de un sistema móvil que hace exactamente esto.
+
+### Identificación del tema (descartada por ahora)
+- [AudD](https://docs.audd.io/) — POST simple, token `test` = 10 req/día, prueba con 300 requests; luego pago por uso.
+- [ACRCloud](https://www.acrcloud.com) — alternativa comercial robusta (más configuración, firma HMAC).
+- Shazam no tiene API pública oficial (sólo wrappers no oficiales).
+
+### Apps existentes (para comparar)
+- [Ritmo: Bachata & Salsa Counts](https://apps.apple.com/app/id6760730410) (iOS) — marca los 8 tiempos de temas que cargás.
+- Apps de BPM por micrófono (Auto BPM, BPM Detect, etc.) — dan el tempo, no el 1.
+
+## Ideas siguientes
+1. Downbeat con Beat This! (ONNX/WebGPU) o un modelo fine-tuneado con los datasets de salsa.
+2. Si alguna vez interesa saber qué tema suena: AudD o ACRCloud (ver arriba), con un proxy en `server.js` para no exponer el token.
+
+## Tempo (BPM como Virtual DJ)
+Cuenta 1 2 3 · 5 6 7 · sobre cualquier música. El BPM sigue la convención del software de DJ: se busca entre
+60 y 200 con preferencia alrededor de 100, y se favorece el pulso que tiene su subdivisión marcada. Así una salsa
+que Virtual DJ lee 104,68 da 104,68 (no 209, el doble, ni 140, el ritmo cruzado 4:3 de la percusión); house 128 da 128.
+
+**Un tema = un tempo.** Los primeros ~10 s el tempo se afina; después queda fijo para todo el tema
+(sólo ±4 %). Con el tempo fijo, el BPM exacto sale de una recta (mínimos cuadrados) sobre los beats observados:
+a los ~20–25 s se muestra con dos decimales. Un tempo mal fijado sólo se corrige si otro es claramente más fuerte
+durante 15 s. Se recalcula de cero con un silencio de 2 s (relativo al volumen del tema), el botón “Nuevo tema”
+o ~10–20 s de otro tempo claro que no sea mitad/doble/3:2/4:3 del actual.
