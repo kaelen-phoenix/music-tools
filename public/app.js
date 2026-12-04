@@ -176,11 +176,8 @@ function tick() {
   s.raf = requestAnimationFrame(tick);
   const { ctx, tracker } = s;
   const now = ctx.currentTime;
-  const c = tracker.clock;
 
-  while (c && c.next <= now + LOOKAHEAD) {
-    const beat = { t: c.next, idx: c.index++ };
-    c.next += c.period;
+  for (const beat of tracker.emit(now + LOOKAHEAD)) {
     s.beats.push(beat);
     if (s.beats.length > 64) s.beats.shift();
     const at = beat.t + displayOffset();

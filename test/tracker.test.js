@@ -54,7 +54,17 @@ function synthSalsa({ bpm, seconds, offset = 0.37, seed = 1 }) {
   return { audio: out, beatTimes: (n) => offset + n * beat };
 }
 
-function run({ bpm, seconds, minBpm, maxBpm, audio: given }) {
+// conteo fluido: números consecutivos, tiempos crecientes y separados entre
+// ½ y 1½ período (5 % de tolerancia), también justo después de una corrección
+function checkFlow(prev, beat, period) {
+  if (!prev) return;
+  assert.equal(beat.idx, prev.idx + 1, `número salteado o repetido en ${beat.t.toFixed(2)} s`);
+  const d = beat.t - prev.t;
+  assert.ok(d > 0 && d >= 0.5 * period * 0.95 && d <= 1.5 * period * 1.05,
+    `intervalo de ${(d * 1000).toFixed(0)} ms (período ${(period * 1000).toFixed(0)} ms) en ${beat.t.toFixed(2)} s`);
+}
+
+function run({ bpm, seconds, minBpm, maxBpm, audio: given, perturb }) {
   const { proc, ctx, messages } = loadProcessor();
   const synth = given ? { audio: given } : synthSalsa({ bpm, seconds });
   const { audio, beatTimes } = synth;
@@ -63,6 +73,7 @@ function run({ bpm, seconds, minBpm, maxBpm, audio: given }) {
   const beats = [];
   const periods = [];
   let locks = 0;
+  let clock = null, prev = null;
   const block = 128;
   let nextAnalysis = 0.25;
   for (let i = 0; i + block <= audio.length; i += block) {
@@ -75,13 +86,18 @@ function run({ bpm, seconds, minBpm, maxBpm, audio: given }) {
     const now = (i + block) / SR;
     if (now >= nextAnalysis) {
       nextAnalysis += 0.25;
+      if (perturb && tracker.clock && now >= perturb.at && !perturb.done) {
+        perturb.done = true;
+        tracker.clock.next += perturb.dt(tracker.clock.period);
+      }
       if (tracker.step(now).event === 'lock') { beats.length = 0; locks++; }
       if (tracker.clock) periods.push({ now, bpm: 60 / tracker.clock.period });
     }
-    const c = tracker.clock;
-    while (c && c.next <= now) {
-      beats.push({ t: c.next, idx: c.index++ });
-      c.next += c.period;
+    if (tracker.clock !== clock) { clock = tracker.clock; prev = null; }
+    for (const b of tracker.emit(now)) {
+      checkFlow(prev, b, clock.period);
+      beats.push(b);
+      prev = b;
     }
   }
   const acc = tracker.barAccents(beats);
@@ -265,4 +281,79 @@ test('caso real: Virtual DJ dice 104.68 → la app tiene que dar 104.68 (no 209 
   const late = periods.filter((p) => p.now > 15).map((p) => p.bpm);
   assert.ok(Math.min(...late) > 102 && Math.max(...late) < 107, 'nunca debería pasar por 140 ni 209');
   assert.equal(locks, 1);
+});
+
+// ---------- corrección de fase en vivo ----------
+
+// error contra la grilla del reloj (un tiempo de cada dos pasos) con la fase
+// en la que estaba enganchado antes de la perturbación
+function gridErr(beats, beatTimes, step, before) {
+  const P = 2 * step;
+  const ref = beats.filter((b) => b.t < before).slice(-6);
+  const odd = ref.filter((b) => ((Math.round((b.t - beatTimes(0)) / step) % 2) + 2) % 2 === 1).length > ref.length / 2;
+  const t0 = beatTimes(0) + (odd ? step : 0);
+  return (t) => { const n = Math.round((t - t0) / P); return t - (t0 + n * P); };
+}
+
+for (const [name, dt] of [['+0.08 s', () => 0.08], ['-0.08 s', () => -0.08]]) {
+  test(`corrimiento chico (${name}) corregido en el próximo tiempo`, () => {
+    const { tracker, beats, beatTimes, beat, locks } = run({ bpm: 190, seconds: 26, perturb: { at: 20, dt } });
+    assert.equal(locks, 1);
+    const err = gridErr(beats, beatTimes, beat, 20);
+    const P = tracker.clock.period;
+    const late = beats.filter((b) => b.t > 20 + 0.25 + P + 0.05);
+    assert.ok(late.length > 5);
+    const maxErr = Math.max(...late.map((b) => Math.abs(err(b.t))));
+    assert.ok(maxErr < 0.035, `error de fase máx ${(maxErr * 1000).toFixed(0)} ms`);
+  });
+}
+
+test('medio tiempo corrido: se confirma un tiempo y se corrige', () => {
+  const { tracker, beats, beatTimes, beat, locks } = run({ bpm: 190, seconds: 26, perturb: { at: 20, dt: (P) => P / 2 } });
+  assert.equal(locks, 1);
+  const err = gridErr(beats, beatTimes, beat, 20);
+  const P = tracker.clock.period;
+  const confirming = beats.filter((b) => b.t > 20 && b.t <= 20 + P);
+  assert.ok(confirming.some((b) => Math.abs(err(b.t)) > 0.2 * P), 'no debería corregir antes de confirmar');
+  const late = beats.filter((b) => b.t > 20 + 0.25 + 2 * P + 0.05);
+  const maxErr = Math.max(...late.map((b) => Math.abs(err(b.t))));
+  assert.ok(maxErr < 0.035, `error de fase máx ${(maxErr * 1000).toFixed(0)} ms`);
+});
+
+test('un desfase grande aislado no mueve el reloj', () => {
+  const tracker = new BeatTracker({ frameDur: 512 / SR });
+  const P = 0.6;
+  tracker.clock = { period: P, next: 10, index: 5, age: 30, last: 9.4 };
+  const est = (lastBeat) => ({ conf: 0.5, period: P, lastBeat, instPeriod: P, instConf: 0.5, autoPeriod: P });
+  // desfase de clock.next respecto de la grilla original (10 + n·P)
+  const shift = () => { const d = (tracker.clock.next - 10) / P; return (d - Math.round(d)) * P; };
+  const at = (now, lastBeat) => { tracker.emit(now); tracker.updateClock(est(lastBeat), now); };
+  at(9.5, 9.4);
+  at(9.75, 9.65); // aislado: un cuarto de tiempo corrido
+  at(10.0, 9.4);
+  at(10.25, 9.4);
+  assert.ok(Math.abs(shift()) < 1e-9, `se movió ${shift()}`);
+
+  // sostenido durante un período: ahora sí se corrige, en el próximo tiempo
+  at(10.5, 9.65);
+  at(10.75, 9.65);
+  at(11.0, 9.65);
+  assert.ok(Math.abs(shift()) < 1e-9, 'todavía no se confirmó');
+  at(11.25, 9.65);
+  assert.ok(Math.abs(shift() - 0.25) < 1e-9, `desfase ${shift()}`);
+  assert.ok(Math.abs(tracker.clock.next - 12.05) < 1e-9, `next = ${tracker.clock.next}`);
+});
+
+test('corrección chica: entera, sin volver atrás del último tiempo + ½ período', () => {
+  const tracker = new BeatTracker({ frameDur: 512 / SR });
+  const P = 0.6;
+  const est = (lastBeat) => ({ conf: 0.5, period: P, lastBeat, instPeriod: P, instConf: 0.5, autoPeriod: P });
+  tracker.clock = { period: P, next: 10, index: 5, age: 30, last: 9.4 };
+  tracker.updateClock(est(9.4 + 0.005), 9.6); // zona muerta
+  assert.equal(tracker.clock.next, 10);
+  tracker.updateClock(est(9.4 - 0.08), 9.6);
+  assert.ok(Math.abs(tracker.clock.next - 9.92) < 1e-9);
+  tracker.clock = { period: P, next: 10, index: 5, age: 30, last: 9.4 };
+  tracker.updateClock(est(9.4 - 0.1), 9.95); // ya pasó 9.9: no lo pone en el pasado
+  assert.ok(tracker.clock.next >= 9.95);
 });

@@ -5,8 +5,9 @@
 //     ACUMULADA desde que empezó el tema: al principio se mueve rápido y
 //     cada vez se afina más. Dentro de un tema el tempo no se recalcula de cero.
 //  2. Fase: filtro "comb" — qué desplazamiento alinea mejor un tren de pulsos
-//     con ese período sobre los ataques recientes. Se sigue corrigiendo siempre
-//     (poquito), porque un error mínimo de tempo se acumula.
+//     con ese período sobre los ataques recientes. Se corrige entera en el
+//     próximo tiempo sin emitir (un desfase grande, después de confirmarlo
+//     durante un tiempo), sin repetir ni saltear números.
 //  3. Reloj: sigue contando en cortes/breaks del tema (no se pierde el conteo).
 //     Sólo se vuelve a calcular con un tema nuevo: silencio de 2 s, resetSong(),
 //     o un tempo distinto claro durante ~8 s seguidos.
@@ -71,6 +72,7 @@ export class BeatTracker {
     this.silenceRel = 0.08; // silencio = menos del 8 % del volumen típico del tema
     this.silenceSec = 2; // silencio que se toma como "terminó el tema"
     this.songLevel = 0; // volumen típico (promedio lento), para el umbral relativo
+    this.phaseDeadZone = 0.008; // s: errores de fase menores se ignoran (evita temblequeo)
     this.coastUpdates = 40; // ~10 s sin pulso claro antes de soltar el conteo
     this.tgMemory = 160; // memoria del tempo acumulado (~40 s de análisis)
     this.settleUpdates = 40; // ~10 s afinando libremente; después el tempo queda fijo
@@ -80,14 +82,14 @@ export class BeatTracker {
 
   /** Olvida el tempo acumulado: empieza un tema nuevo desde el tiempo `from`. */
   resetSong(from = this.t[this.t.length - 1] ?? null) {
-    this.clock = null; // { period, next, index, age }
+    this.clock = null; // { period, next, index, age, last }
     this.tempogram = null;
     this.tgCount = 0;
     this.songStart = from;
     this.disagree = 0;
     this.lowConf = 0;
     this.silentFor = 0;
-    this.phaseJumps = 0;
+    this.phaseCand = null; // desfase grande en observación: { err, since }
     this.autoPeriod = null;
     this.trackLag = null; // tempo del tema (en frames), fijo una vez afinado
     this.rethink = 0;
@@ -308,7 +310,7 @@ export class BeatTracker {
     if (!this.clock) {
       let next = est.lastBeat;
       while (next < now) next += est.period;
-      this.clock = { period: est.period, next, index: 0, age: 0 };
+      this.clock = { period: est.period, next, index: 0, age: 0, last: null };
       this.disagree = 0;
       this.beatObs = [];
       return 'lock';
@@ -327,28 +329,65 @@ export class BeatTracker {
     this.precise = !!fitted; // BPM exacto (para mostrar con decimales)
     if (fitted) c.period = fitted;
     else c.period += 0.3 * (est.period - c.period);
-    // la fase se sigue corrigiendo siempre, más suave cuando ya está afinado
+    // fase: el error se corrige entero en el próximo tiempo sin emitir
     let err = est.lastBeat - c.next;
     err -= Math.round(err / c.period) * c.period;
     // un salto grande y aislado no es real (p. ej. a medio tempo hay dos fases
-    // igual de buenas): sólo se acepta si se repite ~2 s seguidos
-    if (Math.abs(err) > 0.2 * c.period) {
-      if (++this.phaseJumps < 8) return null;
-      // la fase cambió de verdad: saltar directo (no pasar por posiciones
-      // intermedias, que caerían fuera de tiempo)
-      this.phaseJumps = 0;
+    // igual de buenas): sólo se acepta si se mantiene durante un tiempo
+    if (Math.abs(err) >= 0.2 * c.period) {
+      const cand = this.phaseCand;
+      let diff = cand ? err - cand.err : 0;
+      diff -= Math.round(diff / c.period) * c.period;
+      if (!cand || Math.abs(diff) > 0.1 * c.period) {
+        this.phaseCand = { err, since: now };
+        return null;
+      }
+      if (now - cand.since < c.period) return null;
+      // la fase cambió de verdad
+      this.phaseCand = null;
       this.beatObs = [];
-      c.next += err;
+      this.shiftPhase(err, now);
       return null;
     }
-    this.phaseJumps = 0;
+    this.phaseCand = null;
     // registrar el beat observado con su número de beat en el reloj (ya con tempo fijo)
     if (this.tgCount >= this.settleUpdates) {
       this.beatObs.push({ n: c.index + Math.round((est.lastBeat - c.next) / c.period), t: est.lastBeat });
       if (this.beatObs.length > 160) this.beatObs.shift();
     }
-    c.next += (c.age < 20 ? 0.35 : 0.2) * err;
+    if (Math.abs(err) > this.phaseDeadZone) this.shiftPhase(err, now);
     return null;
+  }
+
+  /**
+   * Mueve el próximo tiempo sin emitir para que quede en fase, sin que el
+   * conteo vuelva atrás ni se apure o se estire más de medio tiempo:
+   * clock.next queda entre max(último + ½ período, now) y último + 1½ período.
+   */
+  shiftPhase(err, now) {
+    const c = this.clock;
+    const P = c.period;
+    const lo = Math.max(c.last != null ? c.last + 0.5 * P : -Infinity, now);
+    const hi = c.last != null ? c.last + 1.5 * P : Infinity;
+    // misma fase, un tiempo antes o después: la que entre en el margen y mueva menos
+    let best = null;
+    for (const k of [0, -1, 1]) {
+      const t = c.next + err + k * P;
+      if (t >= lo && t <= hi && (best == null || Math.abs(t - c.next) < Math.abs(best - c.next))) best = t;
+    }
+    c.next = best ?? Math.min(hi, Math.max(lo, c.next + err));
+  }
+
+  /** Emite los tiempos del reloj hasta `until` (inclusive): [{ t, idx }]. */
+  emit(until) {
+    const c = this.clock;
+    const out = [];
+    while (c && c.next <= until) {
+      out.push({ t: c.next, idx: c.index++ });
+      c.last = c.next;
+      c.next += c.period;
+    }
+    return out;
   }
 
   /** Período por mínimos cuadrados sobre los beats observados (null si no alcanza). */
