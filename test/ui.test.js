@@ -88,6 +88,81 @@ test('index.html tiene todos los ids que usa app.js', () => {
   for (const id of ids) assert.ok(html.includes(`id="${id}"`), `falta id="${id}"`);
 });
 
+// bloque de la barra lateral (desde class="side" hasta su cierre)
+function sideBlock() {
+  const open = html.indexOf('class="side"');
+  const tag = html.lastIndexOf('<', open);
+  const name = html.slice(tag + 1).match(/^\w+/)[0];
+  return html.slice(open, html.indexOf(`</${name}>`, open));
+}
+
+// cuerpo de una función de app.js (hasta la siguiente función de primer nivel)
+function fnBody(name) {
+  const start = app.search(new RegExp(`^(async )?function ${name}\\(`, 'm'));
+  assert.ok(start >= 0, `falta ${name} en app.js`);
+  const rest = app.slice(start + 1);
+  const end = rest.search(/^(async )?function |^\/\/ -{5,}/m);
+  return end < 0 ? rest : rest.slice(0, end);
+}
+
+test('selector de fuente en .side, antes de empezar, con micrófono por defecto', () => {
+  const side = sideBlock();
+  const sel = side.indexOf('<select id="source"');
+  assert.ok(sel >= 0, 'falta <select id="source"> en .side');
+  assert.ok(sel < side.indexOf('id="btnMic"'), '#source tiene que ir antes de #btnMic');
+  const select = side.slice(sel, side.indexOf('</select>', sel));
+  assert.match(select, /<option value="mic" selected>Micrófono<\/option>/);
+  assert.match(select, /<option value="display"[^>]*>Audio del dispositivo<\/option>/);
+  assert.ok(side.includes('id="sourceHint"'), 'falta #sourceHint en .side');
+});
+
+test('selector de fuente chico', () => {
+  const sizes = rulesFor(css, /^(\.side select|#source)$/)
+    .flatMap((r) => [...r.body.matchAll(/font-size:\s*(\d+)px/g)].map((m) => Number(m[1])));
+  assert.ok(sizes.length > 0, 'falta font-size para el selector de fuente');
+  for (const s of sizes) assert.ok(s < 16, `font-size ${s}px`);
+  for (const r of rulesFor(css, /^\.side \.hint$/)) {
+    for (const m of r.body.matchAll(/font-size:\s*(\d+)px/g)) assert.ok(Number(m[1]) < 16);
+  }
+});
+
+test('sin soporte se deshabilita el audio del dispositivo y se explica', () => {
+  assert.match(app, /displayAudioSupport\(/);
+  assert.match(app, /if \(displaySupport\) \{[^}]*option\[value="display"\]'\)\.disabled = true[^}]*sourceHint\.textContent = displaySupport/);
+});
+
+test('el arranque usa pickSource, openSource y sourceLatency', () => {
+  const start = fnBody('start');
+  assert.match(start, /openSource\(pickSource\(ui\.source\.value, displaySupport\)/);
+  assert.match(start, /sourceLatency\(s\.kind/);
+});
+
+test('cambiar de fuente no reinicia la sesión', () => {
+  assert.match(app, /ui\.source\.onchange = \(\) => switchSource\(\)/);
+  const sw = fnBody('switchSource');
+  assert.match(sw, /tracker\.changeSource\(/);
+  assert.match(sw, /sourceLatency\(/);
+  assert.match(sw, /connect\(s\.worklet\)/);
+  // stop()/start() de la sesión no; t.stop() de las pistas viejas sí
+  assert.doesNotMatch(sw, /(?<![.\w])(stop|start)\(/);
+  assert.doesNotMatch(sw, /ctx\.close|new AudioContext|new AudioWorkletNode/);
+  assert.match(sw, /setStatus\([^;]*último tempo/);
+});
+
+test('al dejar de compartir vuelve al micrófono con aviso', () => {
+  assert.match(app, /onSourceEnded\(s\.stream, sharingEnded\)/);
+  const ended = fnBody('sharingEnded');
+  assert.match(ended, /ui\.source\.value = 'mic'/);
+  assert.match(ended, /setStatus\('[^']*micrófono[^']*'\)/);
+  assert.match(ended, /switchSource\(\)/);
+  assert.doesNotMatch(ended, /(?<![.\w])(stop|start)\(/);
+});
+
+test('el ajuste visual suma la salida con archivo y dispositivo, no con micrófono', () => {
+  const body = fnBody('displayOffset');
+  assert.match(body, /s\.kind !== 'mic' \? \(s\.ctx\.outputLatency \|\| s\.ctx\.baseLatency/);
+});
+
 test('VERSION del service worker subida', () => {
   const version = read('sw.js').match(/const VERSION = '([^']+)'/)[1];
   assert.notEqual(version, 'tiempo-v5');

@@ -12,7 +12,7 @@ Sin dependencias de npm (requiere Node ≥ 21.7). El micrófono funciona en `loc
 para usarlo desde el celular hace falta HTTPS (p. ej. `cloudflared tunnel` o `ngrok`).
 
 En producción se despliega en Vercel: `vercel.json` sirve `public/` tal cual (sin build), con HTTPS,
-sin caché para `sw.js` y con `Permissions-Policy: microphone=(self)`. Cada merge a `main` se publica solo.
+sin caché para `sw.js` y con `Permissions-Policy: microphone=(self), display-capture=(self)`. Cada merge a `main` se publica solo.
 
 ## Cómo funciona
 
@@ -37,6 +37,17 @@ micrófono ─► AudioWorklet (FFT, spectral flux total + graves) ─► BeatTr
 - **Demora del micrófono:** con micrófono se resta la latencia de entrada que informa el navegador
   (`MediaTrackSettings.latency`, si es razonable) más un bloque del AudioWorklet (128 muestras).
   Lo que quede (parlantes, sala) se ajusta a mano con “Ajuste de latencia”.
+- **Audio del dispositivo:** no pasa por el micrófono, así que sólo se resta el bloque del worklet; en cambio
+  el conteo visual se atrasa la latencia de salida (lo que tardan los parlantes), igual que con un archivo.
+
+### Fuente: micrófono o audio del dispositivo
+
+El selector de la barra lateral elige de dónde se escucha (arranca en **Micrófono**). **Audio del dispositivo**
+usa la captura de pantalla con audio de Chrome/Edge de computadora: se comparte una pestaña (o, en Windows,
+todo el sonido del sistema) y se usa sólo el audio. En celulares, Safari y Firefox la opción aparece
+deshabilitada con una explicación (`public/sources.js`). Si se cancela el diálogo, se comparte sin audio o
+se deja de compartir, vuelve al micrófono y lo avisa. Cambiar de fuente con el conteo andando no lo reinicia:
+sigue con el último tempo y se realinea con la fuente nueva (`BeatTracker.changeSource`).
 
 ### El “1”: la parte difícil
 

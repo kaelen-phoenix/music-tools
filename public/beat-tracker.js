@@ -114,6 +114,28 @@ export class BeatTracker {
     this.pulseRef = null; // ataque típico en los tiempos del tema (promedio lento)
   }
 
+  /**
+   * Cambio de fuente de audio (micrófono ↔ audio del dispositivo) sin reiniciar
+   * el conteo: se conservan el reloj, el tempo acumulado y los beats observados.
+   * Se vacía el historial (otra demora, otro nivel: no se mezclan fuentes ni
+   * quedan tiempos no monótonos) y se queda en pausa de escucha, contando con el
+   * último tempo, hasta que la fuente nueva muestre un pulso claro y se realinee.
+   */
+  changeSource({ latency = 0 } = {}) {
+    this.latency = latency;
+    this.t = [];
+    this.flux = [];
+    this.low = [];
+    this.rms = [];
+    this.songLevel = 0;
+    this.pulseRef = null;
+    this.silentFor = 0;
+    this.lowConf = 0;
+    this.phaseCand = null;
+    this.paused = true;
+    this.clearFor = 0;
+  }
+
   setRange(minBpm, maxBpm) {
     this.minBpm = minBpm;
     this.maxBpm = maxBpm;
@@ -359,6 +381,9 @@ export class BeatTracker {
    * corregir. No alcanza con est.conf: mira 8 s y todavía tiene la música de antes.
    */
   updatePause() {
+    // recién cambiada la fuente todavía no hay audio suficiente para decidir
+    const n = this.t.length;
+    if (this.clock && this.paused && (n < 2 || this.t[n - 1] - this.t[0] < this.pauseWindow)) { this.clearFor = 0; return; }
     const p = this.clock ? this.recentPulse() : null;
     if (!p) { this.paused = false; this.clearFor = 0; return; }
     const clear = p.contrast >= this.pauseContrast && (this.pulseRef == null || p.strength >= this.pauseStrength * this.pulseRef);
