@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { BeatTracker } from '../public/beat-tracker.js';
+import { inputLatency } from '../public/mic-support.js';
 
 const SR = 44100;
 // Convención de DJ (Virtual DJ, etc.): la salsa a 190 pasos/min se lee 95 BPM
@@ -64,12 +65,12 @@ function checkFlow(prev, beat, period) {
     `intervalo de ${(d * 1000).toFixed(0)} ms (período ${(period * 1000).toFixed(0)} ms) en ${beat.t.toFixed(2)} s`);
 }
 
-function run({ bpm, seconds, minBpm, maxBpm, audio: given, perturb }) {
+function run({ bpm, seconds, minBpm, maxBpm, audio: given, perturb, delay = 0, latency }) {
   const { proc, ctx, messages } = loadProcessor();
   const synth = given ? { audio: given } : synthSalsa({ bpm, seconds });
   const { audio, beatTimes } = synth;
   const range = minBpm ? { minBpm, maxBpm } : {};
-  const tracker = new BeatTracker({ frameDur: 512 / SR, ...range });
+  const tracker = new BeatTracker({ frameDur: 512 / SR, latency, ...range });
   const beats = [];
   const periods = [];
   const pauses = [];
@@ -82,7 +83,8 @@ function run({ bpm, seconds, minBpm, maxBpm, audio: given, perturb }) {
     proc.process([[audio.subarray(i, i + block)]]);
     while (messages.length) {
       const m = messages.shift();
-      if (m.type !== 'init') tracker.push(m);
+      // delay: el micrófono entrega el audio tarde (los frames llegan corridos)
+      if (m.type !== 'init') tracker.push({ ...m, t: m.t + delay });
     }
     const now = (i + block) / SR;
     if (now >= nextAnalysis) {
@@ -396,6 +398,43 @@ test('corrección chica: entera, sin volver atrás del último tiempo + ½ perí
   tracker.clock = { period: P, next: 10, index: 5, age: 30, last: 9.4 };
   tracker.updateClock(est(9.4 - 0.1), 9.95); // ya pasó 9.9: no lo pone en el pasado
   assert.ok(tracker.clock.next >= 9.95);
+});
+
+// ---------- compensación de la demora ----------
+
+// error con signo (tiempo emitido − golpe real más cercano) de los tiempos
+// emitidos después de 12 s
+const signedErrs = (beats, beatTimes, beat) => beats.filter((b) => b.t > 12).map((b) => {
+  const n = Math.round((b.t - beatTimes(0)) / beat);
+  return b.t - beatTimes(n);
+});
+const mean = (xs) => xs.reduce((a, b) => a + b, 0) / xs.length;
+
+for (const bpm of [165, 190, 215]) {
+  test(`sin sesgo de la ventana de análisis a ${bpm} pasos/min`, () => {
+    const { beats, beatTimes, beat } = run({ bpm, seconds: 25 });
+    const errs = signedErrs(beats, beatTimes, beat);
+    assert.ok(errs.length > 10);
+    const bias = mean(errs), maxErr = Math.max(...errs.map(Math.abs));
+    assert.ok(Math.abs(bias) < 0.01, `sesgo medio ${(bias * 1000).toFixed(1)} ms`);
+    assert.ok(maxErr < 0.035, `error máx ${(maxErr * 1000).toFixed(0)} ms`);
+  });
+}
+
+test('latencia del micrófono compensada (frames 50 ms tarde)', () => {
+  const { beats, beatTimes, beat } = run({ bpm: 190, seconds: 25, delay: 0.05, latency: 0.05 });
+  const bias = mean(signedErrs(beats, beatTimes, beat));
+  assert.ok(Math.abs(bias) < 0.01, `sesgo medio ${(bias * 1000).toFixed(1)} ms`);
+});
+
+test('latencia de entrada: settings del micrófono + un bloque del worklet', () => {
+  const block = 128 / 48000;
+  assert.ok(Math.abs(inputLatency({ latency: 0.02 }, 48000) - (0.02 + block)) < 1e-12);
+  assert.equal(inputLatency({}, 48000), block);
+  assert.equal(inputLatency({ latency: NaN }, 48000), block);
+  assert.equal(inputLatency({ latency: 0.9 }, 48000), block);
+  assert.equal(inputLatency({ latency: -0.1 }, 48000), block);
+  assert.equal(inputLatency(undefined, 48000), block);
 });
 
 test('la interfaz avisa la pausa de escucha y la vuelta del pulso', () => {

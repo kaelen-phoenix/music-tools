@@ -1,6 +1,6 @@
 // Service worker: guarda la app para que abra sin conexión.
 // Cambiá VERSION cuando subas cambios para que los celulares se actualicen.
-const VERSION = 'tiempo-v6';
+const VERSION = 'tiempo-v7';
 const FILES = [
   './', 'index.html', 'style.css', 'app.js', 'beat-tracker.js', 'onset-processor.js', 'mic-support.js',
   'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',

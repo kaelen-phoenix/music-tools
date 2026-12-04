@@ -1,5 +1,5 @@
 import { BeatTracker } from './beat-tracker.js';
-import { micSupportError } from './mic-support.js';
+import { micSupportError, inputLatency } from './mic-support.js';
 
 const $ = (id) => document.getElementById(id);
 const ui = {
@@ -62,6 +62,8 @@ async function start({ file } = {}) {
 
   s.tracker = new BeatTracker({
     frameDur: 512 / ctx.sampleRate,
+    // con micrófono el audio llega tarde (placa + navegador + bloque del worklet)
+    latency: file ? 0 : inputLatency(s.stream.getAudioTracks()[0]?.getSettings?.(), ctx.sampleRate),
   });
   s.worklet.port.onmessage = (e) => {
     if (e.data.type !== 'init') s.tracker.push(e.data);

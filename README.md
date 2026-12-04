@@ -27,6 +27,17 @@ micrófono ─► AudioWorklet (FFT, spectral flux total + graves) ─► BeatTr
 | Pulso | `public/beat-tracker.js` | Tempo por autocorrelación (con armónicos), fase por filtro comb, reloj tipo PLL, acentos por posición del compás. |
 | UI | `public/app.js` | Conteo visual, clic opcional, “Marcar el 1”, ÷2/×2, osciloscopio de onsets. |
 
+### Que el número caiga justo con el golpe
+
+- **Fase en vivo:** cuando el conteo está corrido se corrige entero en el próximo tiempo (un desfase grande,
+  después de confirmarlo durante un tiempo), sin repetir ni saltear números.
+- **Pausa de escucha:** en un break, sólo voces o ruido sigue contando parejo con el último tempo, sin corregir.
+- **Demora del análisis:** el pico del flux de un golpe cae ~7 ms antes del golpe (la ventana de 2048 muestras
+  lo ve antes de llegar a su centro); el tracker lo compensa y afina la fase por debajo de un frame.
+- **Demora del micrófono:** con micrófono se resta la latencia de entrada que informa el navegador
+  (`MediaTrackSettings.latency`, si es razonable) más un bloque del AudioWorklet (128 muestras).
+  Lo que quede (parlantes, sala) se ajusta a mano con “Ajuste de latencia”.
+
 ### El “1”: la parte difícil
 
 Encontrar el **pulso** es un problema resuelto; encontrar **dónde está el 1** (downbeat) en salsa no lo es:

@@ -8,6 +8,8 @@
 //     con ese período sobre los ataques recientes. Se corrige entera en el
 //     próximo tiempo sin emitir (un desfase grande, después de confirmarlo
 //     durante un tiempo), sin repetir ni saltear números.
+//     La fase se afina por debajo de un frame y se compensa la demora de la
+//     ventana de análisis y del micrófono (opción `latency`).
 //  3. Reloj: sigue contando en cortes/breaks del tema (no se pierde el conteo);
 //     sin un pulso claro reciente queda en "pausa de escucha" y no se corrige.
 //     Sólo se vuelve a calcular con un tema nuevo: silencio de 2 s, resetSong(),
@@ -51,10 +53,11 @@ export class BeatTracker {
     harmonics: [1, 0.5, 0.25], // peso del pulso y de sus múltiplos 2x y 4x
     subdivision: 1, // bonus si el pulso tiene su subdivisión (el doble) marcada
     windowSec: 8,
+    latency: 0, // s: demora del audio de entrada (micrófono) a compensar
   };
 
   constructor(opts = {}) {
-    const { frameDur, minBpm, maxBpm, preferBpm, priorOctaves, harmonics, subdivision, windowSec } = { ...BeatTracker.DEFAULTS, ...opts };
+    const { frameDur, minBpm, maxBpm, preferBpm, priorOctaves, harmonics, subdivision, windowSec, latency = 0 } = { ...BeatTracker.DEFAULTS, ...opts };
     this.subdivision = subdivision;
     this.frameDur = frameDur;
     this.preferBpm = preferBpm;
@@ -73,6 +76,11 @@ export class BeatTracker {
     this.silenceRel = 0.08; // silencio = menos del 8 % del volumen típico del tema
     this.silenceSec = 2; // silencio que se toma como "terminó el tema"
     this.songLevel = 0; // volumen típico (promedio lento), para el umbral relativo
+    // el pico del flux de un golpe cae un poco antes del golpe (la ventana de
+    // 2048 muestras ya lo "ve" antes de que llegue a su centro): se compensa
+    // (calibrado con la señal sintética: ~0.6 de un salto de 512 muestras)
+    this.analysisDelay = 0.6 * frameDur;
+    this.latency = latency; // s: demora de entrada (micrófono), se resta a cada frame
     this.phaseDeadZone = 0.008; // s: errores de fase menores se ignoran (evita temblequeo)
     this.pauseWindow = 1.5; // s de audio reciente para saber si el pulso sigue claro
     this.pauseContrast = 2.5; // ataque en los tiempos / flux medio mínimo de un pulso claro
@@ -118,7 +126,8 @@ export class BeatTracker {
   }
 
   push({ t, flux, low, rms }) {
-    this.t.push(t);
+    // el audio llegó `latency` tarde: el golpe sonó antes de lo que dice el frame
+    this.t.push(t - this.latency);
     this.flux.push(flux);
     this.low.push(low);
     this.rms.push(rms);
@@ -288,9 +297,38 @@ export class BeatTracker {
       if (s > bestPhiS) { bestPhiS = s; bestPhi = phi; }
     }
     const period = lagF * this.frameDur;
-    const lastBeat = this.t[n - 1] - bestPhi * this.frameDur;
+    const lastBeat = this.t[n - 1] - this.refinePhase(env, P, bestPhi) * this.frameDur + this.analysisDelay;
     const instConf = Math.max(0, at(Math.round(instLagF)) / ac[0]);
     return { bpm: 60 / period, period, lastBeat, conf, instPeriod: instLagF * this.frameDur, instConf, autoPeriod: this.autoPeriod };
+  }
+
+  /**
+   * Afina la fase del peine (en frames desde el final de la ventana, con
+   * decimales): busca el pico de cada diente cerca de donde lo puso el peine y
+   * ajusta una recta (pesos 0.85^k) a esas posiciones. Así un período apenas
+   * corrido no arrastra el último tiempo hacia los viejos, y no queda
+   * redondeado a un frame entero.
+   */
+  refinePhase(env, P, phi) {
+    const L = env.length;
+    let sw = 0, sk = 0, sx = 0, skk = 0, skx = 0;
+    let w = 1;
+    for (let k = 0; ; k++, w *= 0.85) {
+      const c = Math.round(L - 1 - phi - k * P);
+      if (c < 4) break;
+      let j = c;
+      for (let i = Math.max(1, c - 3); i <= Math.min(L - 2, c + 3); i++) if (env[i] > env[j]) j = i;
+      if (j < 1 || j > L - 2 || env[j] <= 0) continue;
+      const a = env[j - 1], b = env[j], d = env[j + 1];
+      const den = a - 2 * b + d;
+      const x = L - 1 - (den < 0 ? j + (0.5 * (a - d)) / den : j); // frames antes del final
+      const ww = w * b;
+      sw += ww; sk += ww * k; sx += ww * x; skk += ww * k * k; skx += ww * k * x;
+    }
+    const det = sw * skk - sk * sk;
+    if (!(sw > 0) || det <= 1e-9 * sw * sw) return phi;
+    const x0 = (sx * skk - sk * skx) / det; // la recta en k = 0: el último tiempo
+    return Math.abs(x0 - phi) <= 3 ? x0 : phi;
   }
 
   /**
