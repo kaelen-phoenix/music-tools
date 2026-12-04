@@ -26,9 +26,10 @@ test('sw.js no queda cacheado en el CDN', () => {
   assert.ok(cc && (cc.includes('max-age=0') || cc.includes('no-cache')), cc);
 });
 
-test('cabeceras globales: micrófono y nosniff', () => {
+test('cabeceras globales: micrófono, captura y nosniff', () => {
   const h = headersFor('/(.*)');
   assert.ok(h['permissions-policy']?.includes('microphone=(self)'));
+  assert.ok(h['permissions-policy']?.includes('display-capture=(self)'));
   assert.equal(h['x-content-type-options'], 'nosniff');
 });
 
@@ -56,6 +57,7 @@ test('precache del service worker válido', () => {
     assert.ok(existsSync(new URL(f, pub)), `falta public/${f}`);
   }
   assert.ok(files.includes('mic-support.js'));
+  assert.ok(files.includes('sources.js'));
   // todo módulo de la app (menos el propio sw.js) tiene que estar en el precache
   for (const js of readdirSync(pub).filter((f) => f.endsWith('.js') && f !== 'sw.js')) {
     assert.ok(files.includes(js), `${js} no está en FILES`);

@@ -13,7 +13,7 @@
     {
       "source": "/(.*)",
       "headers": [
-        { "key": "Permissions-Policy", "value": "microphone=(self)" },
+        { "key": "Permissions-Policy", "value": "microphone=(self), display-capture=(self)" },
         { "key": "X-Content-Type-Options", "value": "nosniff" }
       ]
     }
