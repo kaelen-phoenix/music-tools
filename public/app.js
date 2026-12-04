@@ -97,7 +97,7 @@ async function stop() {
 
 function analyze() {
   const { tracker, ctx } = s;
-  const { event, est, silent } = tracker.step(ctx.currentTime);
+  const { event, est, silent, paused } = tracker.step(ctx.currentTime);
   s.lastEst = est;
 
   if (event === 'lock') {
@@ -114,6 +114,12 @@ function analyze() {
     showBeat(null);
     setStatus(silent ? 'Silencio… el próximo tema se calcula de cero' : 'Escuchando el tema nuevo…');
   }
+  // break, sólo voces o ruido: sigue contando con el último tempo sin corregir
+  if (tracker.clock && !silent && paused !== s.paused) {
+    if (paused) setStatus('En pausa de escucha… sigo contando con el último tempo');
+    else if (s.paused) setStatus('Volvió el pulso: realineando el conteo');
+  }
+  s.paused = !!(tracker.clock && paused);
   if (tracker.clock && !s.announcedStable && tracker.settled() >= 1) {
     s.announcedStable = true;
     setStatus('Tempo estable. Si el “1” no coincide, tocá “Marcar el 1” sobre el 1');
