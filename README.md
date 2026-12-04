@@ -11,6 +11,9 @@ npm test                    # test con una señal de salsa sintética
 Sin dependencias de npm (requiere Node ≥ 21.7). El micrófono funciona en `localhost`;
 para usarlo desde el celular hace falta HTTPS (p. ej. `cloudflared tunnel` o `ngrok`).
 
+En producción se despliega en Vercel: `vercel.json` sirve `public/` tal cual (sin build), con HTTPS,
+sin caché para `sw.js` y con `Permissions-Policy: microphone=(self)`. Cada merge a `main` se publica solo.
+
 ## Cómo funciona
 
 ```

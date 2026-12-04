@@ -1,4 +1,5 @@
 import { BeatTracker } from './beat-tracker.js';
+import { micSupportError } from './mic-support.js';
 
 const $ = (id) => document.getElementById(id);
 const ui = {
@@ -296,7 +297,12 @@ function setOneMode() {
   ui.btnAuto.hidden = !s?.manualOne;
 }
 
-ui.btnMic.onclick = () => start().catch((e) => setStatus(`No pude abrir el micrófono: ${e.message}`));
+ui.btnMic.onclick = () => {
+  // sin HTTPS o sin soporte no pedimos el micrófono: explicamos por qué
+  const problem = micSupportError({ isSecureContext: window.isSecureContext, mediaDevices: navigator.mediaDevices });
+  if (problem) return setStatus(problem);
+  start().catch((e) => setStatus(`No pude abrir el micrófono: ${e.message}`));
+};
 ui.fileInput.onchange = () => {
   const f = ui.fileInput.files[0];
   if (f) start({ file: f }).catch((e) => setStatus(`Error: ${e.message}`));
