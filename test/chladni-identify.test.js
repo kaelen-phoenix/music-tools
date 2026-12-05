@@ -18,7 +18,7 @@ test('imágenes sintéticas limpias: modo correcto con confianza ≥ 0.6', () =>
 
 test('rotadas, con ruido, recortadas e invertidas', () => {
   let seed = 1;
-  for (const d of MODES) {
+  for (const d of MODES.filter((d) => d.n <= 5)) {
     const variants = [
       ...[15, 30, 45].map((angle) => ({ angle })),
       { noise: 0.2 },
@@ -30,6 +30,21 @@ test('rotadas, con ruido, recortadas e invertidas', () => {
       const r = identifyMode(renderChladniImage(d, { size: 160, seed: seed++, ...v }));
       assert.ok(same(r.mode, d), `${name(d)} ${JSON.stringify(v)} → ${name(r.mode)}`);
     }
+  }
+});
+
+test('modos cuadrados altos: rotados, con ruido y recortados', () => {
+  const high = MODES.filter((d) => d.n >= 6);
+  const picked = high.filter((_, i) => i % 7 === 0 || i === high.length - 1);
+  assert.ok(picked.length >= 12 && picked.includes(MODES[MODES.length - 1]));
+  let seed = 100;
+  for (const d of picked) {
+    for (const v of [{ angle: 30 }, { noise: 0.2 }, { crop: 0.1 }]) {
+      const r = identifyMode(renderChladniImage(d, { size: 160, seed: seed++, ...v }));
+      assert.ok(same(r.mode, d), `${name(d)} ${JSON.stringify(v)} → ${name(r.mode)}`);
+    }
+    const r = identifyMode(renderChladniImage(d, { size: 160, seed: seed++, angle: 30, noise: 0.2, crop: 0.1, invert: true }));
+    assert.ok(r.ranking.slice(0, 3).some((x) => same(x.mode, d)), `${name(d)} combinada → ${name(r.mode)}`);
   }
 });
 
@@ -58,7 +73,8 @@ test('simFrequency es la frecuencia del modo en la placa simulada', () => {
 });
 
 test('una imagen de 400×300 se identifica en menos de 3 s', () => {
-  const d = MODES[10];
+  const d = MODES.find((d) => d.n >= 8 && d.m >= 3);
+  assert.ok(d);
   const image = renderChladniImage(d, { width: 400, height: 300, angle: 20 });
   const t0 = performance.now();
   const r = identifyMode(image);

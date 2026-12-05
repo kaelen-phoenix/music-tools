@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  modeField, MODES, MATERIALS, SIM_PLATE, plateBase, modeFrequency, realFrequency,
+  modeField, MODES, NMAX, MATERIALS, SIM_PLATE, plateBase, modeFrequency, realFrequency,
   modeForFrequency, vibrationAmplitude, noteToFrequency, blendField, stepGrains,
   createGrains, seededRandom,
 } from '../public/chladni-core.js';
@@ -27,7 +27,8 @@ test('modos «+» con m+n impar se anulan en la antidiagonal', () => {
 });
 
 test('modos m=n tienen líneas nodales rectas', () => {
-  for (let m = 1; m <= 5; m++) {
+  assert.equal(NMAX, 12);
+  for (let m = 1; m <= NMAX; m++) {
     const d = mode(m, m);
     for (let k = 0; k < m; k++) {
       const c = (2 * k + 1) / (2 * m);
@@ -39,12 +40,20 @@ test('modos m=n tienen líneas nodales rectas', () => {
   }
 });
 
+test('rectas de (12,12,+)', () => {
+  const d = mode(12, 12);
+  for (let k = 0; k <= 11; k++) {
+    for (const t of line(200, (t) => t)) assert.ok(Math.abs(modeField(d, (2 * k + 1) / 24, t)) < 1e-9, `x=${2 * k + 1}/24`);
+  }
+});
+
 test('rango acotado', () => {
   for (const d of MODES) {
     let max = 0;
-    for (let i = 0; i <= 40; i++) {
-      for (let j = 0; j <= 40; j++) {
-        const u = modeField(d, i / 40, j / 40);
+    // con n = 12 los máximos quedan cada 1/12: una grilla de 96 pasos cae sobre ellos
+    for (let i = 0; i <= 96; i++) {
+      for (let j = 0; j <= 96; j++) {
+        const u = modeField(d, i / 96, j / 96);
         assert.ok(u >= -1 && u <= 1);
         max = Math.max(max, Math.abs(u));
       }
@@ -54,11 +63,22 @@ test('rango acotado', () => {
 });
 
 test('catálogo: tamaño, unicidad y orden por frecuencia', () => {
-  assert.equal(MODES.length, 26);
+  let plus = 0;
+  let minus = 0;
+  for (let n = 1; n <= 12; n++) {
+    for (let m = 0; m <= n; m++) {
+      plus++;
+      if (m !== n && (m + n) % 2 === 0) minus++;
+    }
+  }
+  assert.equal(MODES.filter((d) => d.sign === '+').length, plus);
+  assert.equal(MODES.filter((d) => d.sign === '-').length, minus);
+  assert.equal(MODES.length, 126);
   const keys = new Set(MODES.map((d) => `${d.m},${d.n},${d.sign}`));
-  assert.equal(keys.size, 26);
+  assert.equal(keys.size, MODES.length);
   for (const d of MODES) {
-    assert.ok(d.m >= 0 && d.m <= d.n && d.n <= 5 && d.n > 0);
+    assert.equal(d.shape, 'square');
+    assert.ok(d.m >= 0 && d.m <= d.n && d.n <= 12 && d.n > 0);
     if (d.sign === '-') {
       assert.notEqual(d.m, d.n);
       assert.equal((d.m + d.n) % 2, 0);
@@ -66,6 +86,40 @@ test('catálogo: tamaño, unicidad y orden por frecuencia', () => {
   }
   const f = MODES.map((d) => modeFrequency(d, 1));
   for (let i = 1; i < f.length; i++) assert.ok(f[i] > f[i - 1], `orden en ${i}`);
+  // grupos con igual m²+n²: cada uno con su frecuencia, el de índice menor más chico abajo
+  for (const [a, b] of [[[0, 5], [3, 4]], [[1, 7], [5, 5]], [[0, 10], [6, 8]], [[1, 12], [8, 9]]]) {
+    assert.ok(modeFrequency(mode(...b), 1) > modeFrequency(mode(...a), 1), `(${a}) < (${b})`);
+  }
+  assert.ok(Math.abs(modeFrequency(mode(3, 4), 1) - 25 * 1.02) < 1e-9);
+});
+
+test('figuras distintas, aun con las 8 simetrías del cuadrado', () => {
+  const N = 33;
+  const symmetries = [
+    (x, y) => [x, y], (x, y) => [y, x], (x, y) => [1 - x, y], (x, y) => [x, 1 - y],
+    (x, y) => [1 - x, 1 - y], (x, y) => [1 - y, x], (x, y) => [y, 1 - x], (x, y) => [1 - y, 1 - x],
+  ];
+  const sample = (d, s) => {
+    const v = new Float64Array(N * N);
+    for (let j = 0; j < N; j++) {
+      for (let i = 0; i < N; i++) v[j * N + i] = modeField(d, ...s(i / (N - 1), j / (N - 1)));
+    }
+    const mean = v.reduce((a, b) => a + b, 0) / v.length;
+    let norm = 0;
+    for (let k = 0; k < v.length; k++) { v[k] -= mean; norm += v[k] * v[k]; }
+    return v.map((a) => a / Math.sqrt(norm));
+  };
+  const fields = MODES.map((d) => symmetries.map((s) => sample(d, s)));
+  for (let a = 0; a < MODES.length; a++) {
+    for (let b = a + 1; b < MODES.length; b++) {
+      for (const v of fields[b]) {
+        let r = 0;
+        for (let k = 0; k < v.length; k++) r += fields[a][0][k] * v[k];
+        const [p, q] = [MODES[a], MODES[b]];
+        assert.ok(Math.abs(r) < 0.5, `(${p.m},${p.n},${p.sign}) ~ (${q.m},${q.n},${q.sign}): ${r}`);
+      }
+    }
+  }
 });
 
 test('placa simulada', () => {
@@ -153,8 +207,8 @@ const meanAbs = (grains, d) => {
 const inside = (grains) => grains.every((v) => v >= 0 && v <= 1);
 
 test('la arena converge a las líneas nodales', () => {
-  // un modo de cada tres, más el más agudo, para que el test sea rápido
-  for (const d of MODES.filter((_, i) => i % 3 === 0 || i === MODES.length - 1)) {
+  // un modo de cada seis, más el más agudo, para que el test sea rápido
+  for (const d of MODES.filter((_, i) => i % 6 === 0 || i === MODES.length - 1)) {
     const rng = seededRandom(42);
     const grains = createGrains(2000, rng);
     const field = (x, y) => modeField(d, x, y);

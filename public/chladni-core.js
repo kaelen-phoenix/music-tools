@@ -65,32 +65,37 @@ export function plateBase({ L, h, material } = {}) {
 
 // Los modos «−» suenan un poco más agudos que los «+» del mismo (m,n).
 const MINUS = 1.03;
-// (0,5) y (3,4) tienen el mismo m²+n² = 25: en una placa real no coinciden,
-// así que el de índice menor más alto sube un poco para que cada figura tenga su frecuencia.
-const DEGENERATE = 1.02;
+// Orden más alto del catálogo cuadrado.
+export const NMAX = 12;
 
-function degenerate(m, n) {
+// (0,5) y (3,4) tienen el mismo m²+n² = 25: en una placa real no coinciden, así que
+// cada par sube un 2 % por cada par del catálogo con igual m²+n² e índice menor más chico
+// (rango), para que cada figura tenga su frecuencia.
+const DEGENERATE = 0.02;
+
+function rank(m, n) {
   const k = m * m + n * n;
+  let r = 0;
   for (let a = 0; a < m; a++) {
     const b = Math.sqrt(k - a * a);
-    if (Number.isInteger(b) && b <= 5) return true;
+    if (Number.isInteger(b) && b >= a && b <= NMAX) r++;
   }
-  return false;
+  return r;
 }
 
 // Frecuencia del modo en una placa de frecuencia base f1.
 export function modeFrequency({ m, n, sign }, f1) {
-  return f1 * (m * m + n * n) * (sign === '-' ? MINUS : 1) * (degenerate(m, n) ? DEGENERATE : 1);
+  return f1 * (m * m + n * n) * (sign === '-' ? MINUS : 1) * (1 + DEGENERATE * rank(m, n));
 }
 
-// Catálogo sin figuras repetidas: 0 ≤ m ≤ n ≤ 5, sin (0,0). Con m = n el «−» es
+// Catálogo sin figuras repetidas: 0 ≤ m ≤ n ≤ NMAX, sin (0,0). Con m = n el «−» es
 // nulo, y con m+n impar el «−» es el «+» rotado 90°. Ordenado por frecuencia.
 export const MODES = (() => {
   const list = [];
-  for (let n = 1; n <= 5; n++) {
+  for (let n = 1; n <= NMAX; n++) {
     for (let m = 0; m <= n; m++) {
-      list.push(Object.freeze({ m, n, sign: '+' }));
-      if (m !== n && (m + n) % 2 === 0) list.push(Object.freeze({ m, n, sign: '-' }));
+      list.push(Object.freeze({ shape: 'square', m, n, sign: '+' }));
+      if (m !== n && (m + n) % 2 === 0) list.push(Object.freeze({ shape: 'square', m, n, sign: '-' }));
     }
   }
   return Object.freeze(list.sort((a, b) => modeFrequency(a, 1) - modeFrequency(b, 1)));

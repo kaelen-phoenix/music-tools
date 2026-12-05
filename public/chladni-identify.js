@@ -4,7 +4,10 @@ import { MODES, SIM_PLATE, modeField, modeFrequency, plateBase, seededRandom } f
 
 // Ancho de las líneas de arena (en unidades de u), en las imágenes sintéticas y en las plantillas.
 // Con líneas finas las figuras que comparten nodos, como (1,1,+) y (0,2,−) girada 45°, se distinguen.
+// En los modos altos u cambia más rápido, así que el ancho crece con el orden para que la
+// línea no quede más fina que un par de píxeles.
 const LINE = 0.12;
+const lineWidth = ({ m, n }) => LINE * Math.max(1, Math.hypot(m, n) / 4);
 const PLATE_TONE = 0.1; // brillo de la placa sin arena; afuera de la placa es 0
 
 // Brillo de la arena en el punto (x,y) de la placa: 1 sobre las líneas nodales.
@@ -27,6 +30,7 @@ export function renderChladniImage(mode, {
   const sin = Math.sin(rad);
   const rng = seededRandom(seed);
   const gauss = () => Math.sqrt(-2 * Math.log(1 - rng())) * Math.cos(2 * Math.PI * rng());
+  const w = lineWidth(mode);
   for (let j = 0; j < height; j++) {
     for (let i = 0; i < width; i++) {
       const px = ((i + 0.5 - width / 2) / side) * span;
@@ -34,7 +38,7 @@ export function renderChladniImage(mode, {
       const x = 0.5 + cos * px + sin * py;
       const y = 0.5 - sin * px + cos * py;
       let v = 0;
-      if (x >= 0 && x <= 1 && y >= 0 && y <= 1) v = PLATE_TONE + (1 - PLATE_TONE) * sand(mode, x, y, LINE);
+      if (x >= 0 && x <= 1 && y >= 0 && y <= 1) v = PLATE_TONE + (1 - PLATE_TONE) * sand(mode, x, y, w);
       if (noise > 0) v += noise * gauss();
       if (invert) v = 1 - v;
       const g = Math.round(Math.min(1, Math.max(0, v)) * 255);
@@ -46,24 +50,104 @@ export function renderChladniImage(mode, {
   return { width, height, data };
 }
 
-// Primero se barren todos los modos sobre la imagen reducida a COARSE×COARSE y después se
-// afinan los TOP mejores sobre FINE×FINE.
-const COARSE = 24;
-const FINE = 48;
-const TOP = 5;
-const T = 128; // resolución de las plantillas de cada modo
-const ANGLE_STEP = 4; // grados; con 180° alcanza porque la figura se repite al girar 180°
+// Búsqueda en tres pasos, con plantillas que se calculan una sola vez y quedan en caché:
+// 1) una firma que no cambia al girar la foto (por anillos, el módulo de los armónicos en el
+//    ángulo) se compara con la de todos los modos; 2) los SHORTLIST mejores se giran y escalan
+//    sobre la foto reducida a COARSE×COARSE; 3) los TOP mejores se afinan sobre FINE×FINE.
+const GRID = 64; // plantilla de arena de cada modo, promediada por áreas
+const RINGS = 16;
+const SPOKES = 96;
+const HARMONICS = 40;
+const SHORTLIST = 6;
+const COARSE = 32;
+const FINE = 64;
+const TOP = 3;
+const ANGLE_STEP = 4; // grados
 const SCALES = [0.8, 0.9, 1, 1.1]; // fracción de la placa que ocupa la foto (recortes de hasta 10 %)
+
+// La figura se repite al girar 90° si m+n es par; si es impar, girada 90° da el «−»,
+// que no está en el catálogo, así que hay que probar hasta 180°.
+const period = ({ m, n }) => ((m + n) % 2 === 0 ? 90 : 180);
+
+// Valor interpolado de una grilla N×N que cubre [0,1]²; 0 afuera.
+function sampleGrid(t, N, x, y) {
+  if (x < 0 || x > 1 || y < 0 || y > 1) return 0;
+  const fx = Math.min(N - 1, Math.max(0, x * N - 0.5));
+  const fy = Math.min(N - 1, Math.max(0, y * N - 0.5));
+  const i = Math.min(N - 2, Math.floor(fx));
+  const j = Math.min(N - 2, Math.floor(fy));
+  const a = fx - i;
+  const b = fy - j;
+  const k = j * N + i;
+  return (t[k] * (1 - a) + t[k + 1] * a) * (1 - b) + (t[k + N] * (1 - a) + t[k + N + 1] * a) * b;
+}
+
+// Centra v y lo deja con norma 1 (en el lugar).
+function normalize(v) {
+  let mean = 0;
+  for (let k = 0; k < v.length; k++) mean += v[k];
+  mean /= v.length;
+  let norm = 0;
+  for (let k = 0; k < v.length; k++) { v[k] -= mean; norm += v[k] * v[k]; }
+  norm = Math.sqrt(norm) || 1;
+  for (let k = 0; k < v.length; k++) v[k] /= norm;
+  return v;
+}
+
+const dot = (a, b) => {
+  let s = 0;
+  for (let k = 0; k < a.length; k++) s += a[k] * b[k];
+  return s;
+};
+
+const RING_R = Array.from({ length: RINGS }, (_, i) => ((i + 0.5) / RINGS) * 0.5);
+const SPOKE_COS = Array.from({ length: SPOKES }, (_, s) => Math.cos((2 * Math.PI * s) / SPOKES));
+const SPOKE_SIN = Array.from({ length: SPOKES }, (_, s) => Math.sin((2 * Math.PI * s) / SPOKES));
+
+// Firma de giro de value(x, y), con (x, y) centrados en la foto: por cada anillo, el módulo de
+// sus armónicos en el ángulo (girar solo cambia la fase), pesado por √r como el área.
+// Invertir la foto solo cambia signos, así que la firma tampoco cambia.
+function signature(value) {
+  const ring = new Float64Array(RINGS * SPOKES);
+  for (let r = 0; r < RINGS; r++) {
+    for (let s = 0; s < SPOKES; s++) ring[r * SPOKES + s] = value(RING_R[r] * SPOKE_COS[s], RING_R[r] * SPOKE_SIN[s]);
+  }
+  normalize(ring);
+  const out = new Float64Array(RINGS * HARMONICS);
+  for (let r = 0; r < RINGS; r++) {
+    const w = Math.sqrt(RING_R[r]);
+    for (let h = 0; h < HARMONICS; h++) {
+      let re = 0;
+      let im = 0;
+      for (let s = 0; s < SPOKES; s++) {
+        const k = (h * s) % SPOKES;
+        re += ring[r * SPOKES + s] * SPOKE_COS[k];
+        im += ring[r * SPOKES + s] * SPOKE_SIN[k];
+      }
+      out[r * HARMONICS + h] = w * Math.hypot(re, im);
+    }
+  }
+  return normalize(out);
+}
 
 let templates = null;
 function getTemplates() {
   if (templates) return templates;
   templates = MODES.map((mode) => {
-    const t = new Float32Array((T + 1) * (T + 1));
-    for (let j = 0; j <= T; j++) {
-      for (let i = 0; i <= T; i++) t[j * (T + 1) + i] = sand(mode, i / T, j / T, LINE);
+    // arena promediada en 2×2 puntos por celda, para que las líneas finas no se pierdan
+    const w = lineWidth(mode);
+    const grid = new Float32Array(GRID * GRID);
+    for (let j = 0; j < GRID; j++) {
+      for (let i = 0; i < GRID; i++) {
+        let s = 0;
+        for (let b = 0; b < 2; b++) {
+          for (let a = 0; a < 2; a++) s += sand(mode, (i + (a + 0.5) / 2) / GRID, (j + (b + 0.5) / 2) / GRID, w);
+        }
+        grid[j * GRID + i] = s / 4;
+      }
     }
-    return t;
+    const signatures = SCALES.map((scale) => signature((x, y) => sampleGrid(grid, GRID, 0.5 + scale * x, 0.5 + scale * y)));
+    return { mode, w, grid, signatures };
   });
   return templates;
 }
@@ -93,39 +177,19 @@ function centralSquare({ width, height, data }, N) {
 // figuras que dentro del círculo central son casi iguales girándolas 45°):
 // coordenadas centradas p ∈ [−0.5, 0.5]² y su gris centrado y normalizado.
 function samples(gray, N) {
-  const px = [];
-  const py = [];
-  const v = [];
+  const px = new Float64Array(N * N);
+  const py = new Float64Array(N * N);
   for (let j = 0; j < N; j++) {
     for (let i = 0; i < N; i++) {
-      const x = (i + 0.5) / N - 0.5;
-      const y = (j + 0.5) / N - 0.5;
-      px.push(x);
-      py.push(y);
-      v.push(gray[j * N + i]);
+      px[j * N + i] = (i + 0.5) / N - 0.5;
+      py[j * N + i] = (j + 0.5) / N - 0.5;
     }
   }
-  const mean = v.reduce((a, b) => a + b, 0) / v.length;
-  let norm = 0;
-  for (let k = 0; k < v.length; k++) { v[k] -= mean; norm += v[k] * v[k]; }
-  norm = Math.sqrt(norm) || 1;
-  return { px: Float64Array.from(px), py: Float64Array.from(py), v: Float64Array.from(v, (a) => a / norm) };
+  return { px, py, v: normalize(Float64Array.from(gray)) };
 }
 
-function sampleTemplate(t, x, y) {
-  if (x < 0 || x > 1 || y < 0 || y > 1) return 0;
-  const fx = x * T;
-  const fy = y * T;
-  const i = Math.min(T - 1, Math.floor(fx));
-  const j = Math.min(T - 1, Math.floor(fy));
-  const a = fx - i;
-  const b = fy - j;
-  const k = j * (T + 1) + i;
-  return (t[k] * (1 - a) + t[k + 1] * a) * (1 - b) + (t[k + T + 1] * (1 - a) + t[k + T + 2] * a) * b;
-}
-
-// Correlación (Pearson) entre la foto y la plantilla girada angle grados y escalada.
-function correlate(t, s, angle, scale) {
+// Correlación (Pearson) entre la foto y la plantilla value(x, y) girada angle grados y escalada.
+function correlate(value, s, angle, scale) {
   const rad = (angle * Math.PI) / 180;
   const c = Math.cos(rad) * scale;
   const sn = Math.sin(rad) * scale;
@@ -134,7 +198,7 @@ function correlate(t, s, angle, scale) {
   let sumT2 = 0;
   let sumVT = 0;
   for (let k = 0; k < v.length; k++) {
-    const tv = sampleTemplate(t, 0.5 + c * px[k] + sn * py[k], 0.5 - sn * px[k] + c * py[k]);
+    const tv = value(0.5 + c * px[k] + sn * py[k], 0.5 - sn * px[k] + c * py[k]);
     sumT += tv;
     sumT2 += tv * tv;
     sumVT += v[k] * tv;
@@ -146,11 +210,11 @@ function correlate(t, s, angle, scale) {
 
 // Mejor ajuste de un modo entre los ángulos y escalas dados.
 // El signo de la correlación dice la polaridad (arena clara u oscura); se toma el absoluto.
-function fit(t, s, angles, scales) {
+function fit(value, s, angles, scales) {
   let best = { score: -Infinity, angle: 0, scale: 1 };
   for (const angle of angles) {
     for (const scale of scales) {
-      const score = Math.abs(correlate(t, s, angle, scale));
+      const score = Math.abs(correlate(value, s, angle, scale));
       if (score > best.score) best = { score, angle, scale };
     }
   }
@@ -158,26 +222,35 @@ function fit(t, s, angles, scales) {
 }
 
 const range = (from, to, step) => Array.from({ length: Math.round((to - from) / step) + 1 }, (_, i) => from + i * step);
-const COARSE_ANGLES = range(0, 180 - ANGLE_STEP, ANGLE_STEP);
+const byScore = (a, b) => b.score - a.score;
 
 // Identifica el modo de una foto {width, height, data: RGBA}.
 // Devuelve {mode, simFrequency, confidence, ranking}; ranking va de mejor a peor.
 export function identifyMode(image) {
   const f1 = plateBase(SIM_PLATE);
   const all = getTemplates();
+  const gray = centralSquare(image, GRID);
+  const sig = signature((x, y) => sampleGrid(gray, GRID, 0.5 + x, 0.5 + y));
+  const bySignature = all
+    .map((t, i) => ({ i, score: Math.max(...t.signatures.map((ts) => dot(sig, ts))), angle: 0, scale: 1 }))
+    .sort(byScore);
   const coarse = samples(centralSquare(image, COARSE), COARSE);
-  const ranked = all
-    .map((t, i) => ({ i, ...fit(t, coarse, COARSE_ANGLES, SCALES) }))
-    .sort((a, b) => b.score - a.score);
-  const fine = samples(centralSquare(image, FINE), FINE);
-  const refined = ranked.slice(0, TOP)
-    .map(({ i, angle, scale }) => ({
+  const shortlist = bySignature.slice(0, SHORTLIST)
+    .map(({ i }) => ({
       i,
-      ...fit(all[i], fine, range(angle - ANGLE_STEP / 2, angle + ANGLE_STEP / 2, 1), range(scale - 0.05, scale + 0.05, 0.025)),
+      ...fit((x, y) => sampleGrid(all[i].grid, GRID, x, y), coarse, range(0, period(MODES[i]) - ANGLE_STEP, ANGLE_STEP), SCALES),
     }))
-    .sort((a, b) => b.score - a.score);
-  // los afinados van primero; el resto conserva el puntaje del barrido grueso
-  const ranking = [...refined, ...ranked.slice(TOP)]
+    .sort(byScore);
+  const fine = samples(centralSquare(image, FINE), FINE);
+  const refined = shortlist.slice(0, TOP)
+    .map(({ i, angle, scale }) => {
+      const { mode, w } = all[i];
+      const value = (x, y) => (x < 0 || x > 1 || y < 0 || y > 1 ? 0 : sand(mode, x, y, w));
+      return { i, ...fit(value, fine, range(angle - 2, angle + 2, 1), range(scale - 0.05, scale + 0.05, 0.05)) };
+    })
+    .sort(byScore);
+  // los afinados van primero; el resto conserva el puntaje del paso anterior
+  const ranking = [...refined, ...shortlist.slice(TOP), ...bySignature.slice(SHORTLIST)]
     .map(({ i, score, angle, scale }) => ({ mode: MODES[i], score, angle, scale, simFrequency: modeFrequency(MODES[i], f1) }));
   const [first, second] = ranking;
   // la correlación con figuras al azar ronda 0.1–0.2; con la figura correcta pasa de 0.6.
