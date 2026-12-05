@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
-import { BeatTracker } from '../public/beat-tracker.js';
+import { BeatTracker, chooseCountFactor, FACTOR_CONFIRM } from '../public/beat-tracker.js';
 import { inputLatency } from '../public/mic-support.js';
 
 const SR = 44100;
@@ -564,6 +564,80 @@ test('countBpm: countFactor · BPM del pulso', () => {
   assert.equal(tracker.countBpm(), null);
   tracker.clock = { period: 0.6, next: 10, index: 0, age: 0, last: null, lastCount: null, countIndex: 0, sub: 0 };
   assert.ok(Math.abs(tracker.countBpm() - 200) < 1e-9);
+});
+
+// ---------- árbitro de octava ----------
+
+const arbitrate = (scores, current, midOnsets, times = FACTOR_CONFIRM) => {
+  let r = { factor: current, cand: null };
+  const seen = [];
+  for (let i = 0; i < times; i++) { r = chooseCountFactor(scores, r.factor, midOnsets, r.cand); seen.push(r.factor); }
+  return seen;
+};
+
+test('árbitro: sin margen claro (10 %) no cambia', () => {
+  assert.deepEqual(arbitrate({ 1: 1.0, 2: 1.1, 4: 0.9 }, 1, true, 3 * FACTOR_CONFIRM), Array(3 * FACTOR_CONFIRM).fill(1));
+});
+
+test('árbitro: cambio claro, sólo después de confirmarlo', () => {
+  const seen = arbitrate({ 1: 1.0, 2: 1.3, 4: 0.9 }, 1, true);
+  assert.deepEqual(seen.slice(0, -1), Array(FACTOR_CONFIRM - 1).fill(1));
+  assert.equal(seen.at(-1), 2);
+  // una actualización distinta en el medio reinicia la confirmación
+  let r = chooseCountFactor({ 1: 1.0, 2: 1.3, 4: 0.9 }, 1, true);
+  r = chooseCountFactor({ 1: 1.0, 2: 1.05, 4: 0.9 }, r.factor, true, r.cand);
+  assert.equal(r.cand, null);
+});
+
+test('árbitro: sin onsets a mitad de pulso no adopta ni mantiene factor ≥ 2', () => {
+  assert.deepEqual(arbitrate({ 1: 1.0, 2: 1.5, 4: 1.4 }, 1, false, 2 * FACTOR_CONFIRM), Array(2 * FACTOR_CONFIRM).fill(1));
+  assert.equal(arbitrate({ 1: 1.0, 2: 1.5, 4: 1.4 }, 2, false).at(-1), 1);
+  assert.equal(arbitrate({ 1: 1.0, 2: 1.5, 4: 1.4 }, 2, true).at(-1), 2);
+});
+
+test('árbitro: salsa de 180 BPM de negra queda en 2 conteos por pulso, nunca 4', () => {
+  const { tracker, periods } = run({ bpm: 180, seconds: 25, counts: true });
+  assert.equal(tracker.countFactor, 2);
+  assert.ok(periods.every((p) => p.factor !== 4), 'pasó por countFactor 4');
+  assert.ok(tracker.factorScores?.midOnsets, 'debería validar los golpes a mitad de pulso');
+});
+
+test('árbitro: sólo golpes en el pulso → 1 conteo por pulso, sin romper la secuencia', () => {
+  const seconds = 25, beat = 60 / 90;
+  const audio = new Float32Array(seconds * SR);
+  for (let t = 0.3; t < seconds; t += beat) {
+    const i0 = Math.round(t * SR), n = Math.round(0.08 * SR);
+    for (let i = 0; i < n && i0 + i < audio.length; i++) audio[i0 + i] += 0.4 * Math.exp((-6 * i) / n) * Math.sin((2 * Math.PI * 900 * i) / SR);
+  }
+  for (let i = 0; i < audio.length; i++) audio[i] += 0.002 * Math.sin(i * 0.37);
+  // run() ya verifica en cada conteo idx consecutivos e intervalos de ½–1½ conteo
+  const { tracker, beats, periods } = run({ bpm: 90, audio, counts: true });
+  assert.ok(Math.abs(60 / tracker.clock.period - 90) < 2, `pulso ${(60 / tracker.clock.period).toFixed(1)}`);
+  assert.equal(tracker.countFactor, 1);
+  assert.ok(periods.some((p) => p.factor === 2) && periods.at(-1).factor === 1);
+  const late = beats.filter((b) => b.t > 20);
+  assert.ok(late.length > 4 && late.every((b) => b.pulse), 'con factor 1 todos los conteos son pulsos');
+});
+
+test('resetSong vuelve a 2 conteos por pulso', () => {
+  const tracker = new BeatTracker({ frameDur: 512 / SR });
+  tracker.countFactor = 1;
+  tracker.nextFactor = 4;
+  tracker.factorCand = { factor: 4, n: 2 };
+  tracker.resetSong();
+  assert.equal(tracker.countFactor, 2);
+  assert.equal(tracker.nextFactor, null);
+  assert.equal(tracker.factorCand, null);
+});
+
+test('el cambio de countFactor se aplica en el próximo pulso', () => {
+  const tracker = new BeatTracker({ frameDur: 512 / SR });
+  tracker.clock = { period: 0.6, next: 10, index: 5, age: 30, last: 9.4, lastCount: 9.4, countIndex: 10, sub: 0 };
+  tracker.nextFactor = 4;
+  const out = tracker.emitCounts(10.65);
+  // el intermedio pendiente sigue con factor 2; desde el pulso, cuartos de pulso
+  assert.deepEqual(out.map((b) => [+b.t.toFixed(3), b.idx, b.pulse]), [[9.7, 10, false], [10, 11, true], [10.15, 12, false], [10.3, 13, false], [10.45, 14, false], [10.6, 15, true]]);
+  assert.equal(tracker.countFactor, 4);
 });
 
 // ---------- energía de onsets por banda ----------

@@ -17,6 +17,8 @@
 //  4. Conteos: la estimación sigue en el pulso (blanca, más estable); la
 //     salsa se cuenta en corcheas, así que cada pulso son `countFactor`
 //     conteos (el pulso y los intermedios equiespaciados): emitCounts().
+//     Un árbitro de octava elige countFactor (1, 2 o 4) por el contraste de
+//     onsets en la grilla de conteos contra la mitad de cada conteo.
 //  5. "El 1": heurística sobre los acentos de graves en cada posición del
 //     compás (experimental; el usuario puede fijarlo con "Marcar el 1").
 
@@ -47,6 +49,29 @@ const peakIn = (arr, lo, hi) => {
   return a + peak(arr.subarray(a, b + 1));
 };
 
+export const FACTOR_MARGIN = 0.15; // el candidato tiene que superar al actual por 15 %
+export const FACTOR_CONFIRM = 4; // ... durante tantas actualizaciones seguidas (~1 s)
+
+/**
+ * Árbitro de octava (puro): scores = { 1, 2, 4 } puntaje on − off de cada
+ * nivel de conteo, current el countFactor actual, midOnsets si hay onsets
+ * reales a mitad de pulso (sin ellos un factor ≥ 2 no se adopta ni se
+ * mantiene), cand el candidato en confirmación { factor, n } (o null).
+ * Devuelve { factor, cand }.
+ */
+export function chooseCountFactor(scores, current, midOnsets, cand = null) {
+  const allowed = [1, 2, 4].filter((f) => f === 1 || midOnsets);
+  let best = allowed[0];
+  for (const f of allowed) if (scores[f] > scores[best]) best = f;
+  const ok = allowed.includes(current);
+  const cur = scores[current];
+  const clear = best !== current && (!ok || scores[best] - cur >= FACTOR_MARGIN * Math.abs(cur));
+  if (!clear) return { factor: current, cand: null };
+  const n = cand && cand.factor === best ? cand.n + 1 : 1;
+  if (n >= FACTOR_CONFIRM) return { factor: best, cand: null };
+  return { factor: current, cand: { factor: best, n } };
+}
+
 export class BeatTracker {
   static DEFAULTS = {
     minBpm: 60,
@@ -76,7 +101,6 @@ export class BeatTracker {
     this.bass = []; // flux por banda: bajo, conga abierta, campana/clave
     this.conga = [];
     this.bell = [];
-    this.countFactor = 2; // conteos por pulso (8 conteos = 2 compases = un ciclo de clave)
     this.minConf = 0.08;
     this.trustConf = 0.25; // confianza mínima para que una estimación corrija el reloj
     this.silenceRms = 0.002; // piso absoluto de silencio
@@ -92,6 +116,7 @@ export class BeatTracker {
     this.pauseWindow = 1.5; // s de audio reciente para saber si el pulso sigue claro
     this.pauseContrast = 2.5; // ataque en los tiempos / flux medio mínimo de un pulso claro
     this.pauseStrength = 0.2; // ... y al menos esta fracción del ataque típico del tema
+    this.midOnsetRatio = 0.25; // golpes a mitad de pulso: al menos esta fracción del ataque en el pulso
     this.resumeUpdates = 2; // actualizaciones claras seguidas para salir de la pausa
     this.coastUpdates = 40; // ~10 s sin pulso claro antes de soltar el conteo
     this.tgMemory = 160; // memoria del tempo acumulado (~40 s de análisis)
@@ -121,6 +146,10 @@ export class BeatTracker {
     this.paused = false; // pausa de escucha: sin pulso claro reciente, cuenta sin corregir
     this.clearFor = 0;
     this.pulseRef = null; // ataque típico en los tiempos del tema (promedio lento)
+    this.countFactor = 2; // conteos por pulso (8 conteos = 2 compases = un ciclo de clave)
+    this.nextFactor = null; // countFactor elegido, se aplica en el próximo pulso
+    this.factorCand = null; // árbitro de octava: candidato en confirmación
+    this.factorScores = null;
   }
 
   /**
@@ -144,6 +173,7 @@ export class BeatTracker {
     this.silentFor = 0;
     this.lowConf = 0;
     this.phaseCand = null;
+    this.factorCand = null;
     this.paused = true;
     this.clearFor = 0;
   }
@@ -222,6 +252,66 @@ export class BeatTracker {
     }
     if (strength === -Infinity) return null;
     return { strength, contrast: strength / (mean + 1e-9) };
+  }
+
+  /**
+   * Ataque promedio (pico de flux menos la media de la ventana) en la grilla
+   * clock.next + offset − k·step de los últimos `win` s. null si no alcanza.
+   */
+  gridEnergy(offset, step, tol, win) {
+    const c = this.clock;
+    const n = this.t.length;
+    if (!c || n < 2) return null;
+    const tLast = this.t[n - 1];
+    let from = lowerBound(this.t, tLast - win);
+    if (this.songStart != null) from = Math.max(from, lowerBound(this.t, this.songStart));
+    if (from >= n - 1) return null;
+    let mean = 0;
+    for (let i = from; i < n; i++) mean += this.flux[i];
+    mean /= n - from;
+    let s = 0, k = 0;
+    let b = c.next + offset;
+    b -= Math.ceil((b - (tLast - tol)) / step) * step;
+    for (; b - tol >= this.t[from]; b -= step) {
+      let pk = 0;
+      for (let i = lowerBound(this.t, b - tol); i < n && this.t[i] <= b + tol; i++) pk = Math.max(pk, this.flux[i]);
+      s += pk - mean;
+      k++;
+    }
+    return k >= 4 ? s / k : null;
+  }
+
+  /**
+   * Árbitro de octava: puntaje de cada nivel de conteo (countFactor 1, 2, 4)
+   * = ataque en la grilla de conteos − ataque a mitad de cada conteo, y
+   * validación de que a mitad de pulso hay golpes reales (conga, campana).
+   * Sólo con el reloj en fase y un pulso claro; el cambio se aplica en el
+   * próximo pulso (emitCounts) para no romper la secuencia de conteos.
+   */
+  updateCountFactor(est) {
+    const c = this.clock;
+    // con la fase todavía buscándose (o un desfase grande en observación) la
+    // grilla puede estar medio pulso corrida y los puntajes se invierten
+    const settling = this.tgCount < this.settleUpdates / 2 || this.phaseCand;
+    if (!c || this.paused || !est || est.conf < this.trustConf || c.age < 4 || settling) { this.factorCand = null; return; }
+    const P = c.period;
+    const tol = P / 20;
+    const win = 6;
+    const scores = {};
+    for (const F of [1, 2, 4]) {
+      const on = this.gridEnergy(0, P / F, tol, win);
+      const off = this.gridEnergy(P / F / 2, P / F, tol, win);
+      if (on == null || off == null) { this.factorCand = null; return; }
+      scores[F] = on - off;
+    }
+    const pulse = this.gridEnergy(0, P, tol, win);
+    const mid = this.gridEnergy(P / 2, P, tol, win);
+    const midOnsets = pulse > 0 && mid >= this.midOnsetRatio * pulse;
+    this.factorScores = { ...scores, midOnsets };
+    const current = this.nextFactor ?? this.countFactor;
+    const r = chooseCountFactor(scores, current, midOnsets, this.factorCand);
+    this.factorCand = r.cand;
+    if (r.factor !== current) this.nextFactor = r.factor;
   }
 
   /** Envelope de onsets: flux menos su media local, rectificado y sin media. */
@@ -390,6 +480,7 @@ export class BeatTracker {
     const est = this.estimate();
     this.updatePause();
     const event = this.updateClock(est, now);
+    this.updateCountFactor(est);
     return { event, est, silent: false, paused: this.paused };
   }
 
@@ -539,6 +630,7 @@ export class BeatTracker {
       out.push({ t: c.next, idx: c.index++ });
       c.last = c.next;
       c.next += c.period;
+      this.applyFactor();
     }
     return out;
   }
@@ -569,8 +661,9 @@ export class BeatTracker {
     const c = this.clock;
     const out = [];
     if (!c) return out;
-    const F = this.countFactor;
+    if (c.last == null) this.applyFactor();
     for (;;) {
+      const F = this.countFactor;
       // el conteo no se apura ni se estira más de medio conteo, aunque
       // clock.next se haya movido por fuera de shiftPhase
       const b = this.countBounds();
@@ -589,8 +682,16 @@ export class BeatTracker {
       c.last = c.lastCount = c.next;
       c.sub = 0;
       c.next += c.period;
+      this.applyFactor();
     }
     return out;
+  }
+
+  /** Aplica el countFactor elegido por el árbitro (sólo en un límite de pulso). */
+  applyFactor() {
+    if (this.nextFactor == null) return;
+    this.countFactor = this.nextFactor;
+    this.nextFactor = null;
   }
 
   /** BPM de conteo (lo que se cuenta al bailar): countFactor · BPM del pulso. */

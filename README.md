@@ -24,7 +24,7 @@ micrófono ─► AudioWorklet (FFT, spectral flux total + graves) ─► BeatTr
 |---|---|---|
 | Servidor | `server.js` | Sólo sirve los archivos de `public/`. |
 | Análisis | `public/onset-processor.js` | AudioWorklet: FFT 2048 / hop 512, flux espectral total y de graves (<180 Hz), y por banda: bajo 40–150 Hz, conga 200–400 Hz, campana/clave 2–5 kHz. |
-| Pulso | `public/beat-tracker.js` | Tempo por autocorrelación (con armónicos), fase por filtro comb, reloj tipo PLL en el pulso de blanca; los conteos (corcheas, 2 por pulso) se derivan con `emitCounts`. |
+| Pulso | `public/beat-tracker.js` | Tempo por autocorrelación (con armónicos), fase por filtro comb, reloj tipo PLL en el pulso de blanca; los conteos (corcheas, 2 por pulso) se derivan con `emitCounts`; un árbitro de octava elige 1, 2 o 4 conteos por pulso (margen 15 %, confirmado, sólo ≥2 si hay golpes a mitad de pulso). |
 | UI | `public/app.js` | Conteo visual, clic opcional, “Marcar el 1”, ÷2/×2, osciloscopio de onsets. |
 
 ### Que el número caiga justo con el golpe
