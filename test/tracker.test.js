@@ -66,7 +66,8 @@ function checkFlow(prev, beat, period) {
 }
 
 // switchAt: { at, delay, latency } — cambio de fuente en caliente (otra demora)
-function run({ bpm, seconds, minBpm, maxBpm, audio: given, perturb, delay = 0, latency, switchAt }) {
+// counts: emite conteos (emitCounts) en vez de pulsos; checkFlow con C = P / countFactor
+function run({ bpm, seconds, minBpm, maxBpm, audio: given, perturb, delay = 0, latency, switchAt, counts }) {
   const { proc, ctx, messages } = loadProcessor();
   const synth = given ? { audio: given } : synthSalsa({ bpm, seconds });
   const { audio, beatTimes } = synth;
@@ -104,11 +105,11 @@ function run({ bpm, seconds, minBpm, maxBpm, audio: given, perturb, delay = 0, l
       if (r.event === 'lock') { beats.length = 0; locks++; }
       assert.equal(r.paused, tracker.paused);
       pauses.push({ now, paused: tracker.paused });
-      if (tracker.clock) periods.push({ now, bpm: 60 / tracker.clock.period });
+      if (tracker.clock) periods.push({ now, bpm: 60 / tracker.clock.period, countBpm: tracker.countBpm(), factor: tracker.countFactor });
     }
     if (tracker.clock !== clock) { clock = tracker.clock; prev = null; }
-    for (const b of tracker.emit(now)) {
-      checkFlow(prev, b, clock.period);
+    for (const b of counts ? tracker.emitCounts(now) : tracker.emit(now)) {
+      checkFlow(prev, b, counts ? clock.period / tracker.countFactor : clock.period);
       beats.push({ ...b, period: clock.period });
       prev = b;
     }
@@ -486,6 +487,113 @@ test('cambio de micrófono a audio del dispositivo: el conteo sigue y se realine
   assert.ok(errs.length > 5);
   const bias = mean(errs);
   assert.ok(Math.abs(bias) < 0.015, `sesgo medio ${(bias * 1000).toFixed(1)} ms`);
+});
+
+// ---------- conteos (corcheas) derivados del pulso ----------
+
+test('salsa a 180 BPM de negra: cuenta 180 (no 90 ni 360), dos conteos por pulso', () => {
+  const { tracker, beats, periods } = run({ bpm: 180, seconds: 25, counts: true });
+  assert.ok(tracker.clock, 'debería enganchar el pulso');
+  // la estimación interna sigue en el pulso de blanca
+  const pulse = 60 / tracker.clock.period;
+  assert.ok(Math.abs(pulse - 90) / 90 < 0.02, `BPM de pulso ${pulse.toFixed(1)} vs 90`);
+  const late = periods.filter((p) => p.now > 15);
+  assert.ok(late.length > 10);
+  for (const p of late) assert.ok(Math.abs(p.countBpm - 180) / 180 < 0.02, `BPM de conteo ${p.countBpm.toFixed(1)} a los ${p.now} s`);
+  // entre dos pulsos exactamente un intermedio; idx consecutivos
+  const pulses = beats.map((b, i) => (b.pulse ? i : -1)).filter((i) => i >= 0);
+  assert.ok(pulses.length > 20);
+  for (let k = 1; k < pulses.length; k++) assert.equal(pulses[k] - pulses[k - 1], 2, `en ${beats[pulses[k]].t.toFixed(2)} s`);
+  for (let i = 1; i < beats.length; i++) assert.equal(beats[i].idx, beats[i - 1].idx + 1);
+  // los conteos caen sobre las negras reales
+  const beat = 60 / 180;
+  const maxErr = Math.max(...beats.filter((b) => b.t > 15).map((b) => {
+    const n = Math.round((b.t - 0.37) / beat);
+    return Math.abs(b.t - (0.37 + n * beat));
+  }));
+  assert.ok(maxErr < 0.035, `error de fase máx ${(maxErr * 1000).toFixed(0)} ms`);
+});
+
+test('conteos: medio pulso corrido a los 20 s sin saltear ni apurar conteos', () => {
+  const { beats, locks } = run({ bpm: 180, seconds: 28, counts: true, perturb: { at: 20, dt: (P) => P / 2 } });
+  assert.equal(locks, 1);
+  // después de corregir, los conteos vuelven a caer sobre las negras
+  const beat = 60 / 180;
+  const late = beats.filter((b) => b.t > 24);
+  assert.ok(late.length > 10);
+  const maxErr = Math.max(...late.map((b) => Math.abs(b.t - (0.37 + Math.round((b.t - 0.37) / beat) * beat))));
+  assert.ok(maxErr < 0.035, `error de fase máx ${(maxErr * 1000).toFixed(0)} ms`);
+});
+
+test('conteos: cambio de fuente sin saltear ni apurar conteos', () => {
+  const sw = { at: 14, delay: 128 / SR, latency: 128 / SR };
+  const { locks, beats } = run({ bpm: 180, seconds: 24, delay: 0.05, latency: 0.05, switchAt: sw, counts: true });
+  assert.ok(sw.done);
+  assert.equal(locks, 1);
+  assert.ok(beats.filter((b) => b.t > 14).length > 20);
+});
+
+test('conteo intermedio ya emitido: clock.next no se adelanta a menos de ½ conteo', () => {
+  const tracker = new BeatTracker({ frameDur: 512 / SR });
+  const P = 0.6, C = P / tracker.countFactor;
+  tracker.clock = { period: P, next: 10, index: 5, age: 30, last: 9.4, lastCount: 9.4, countIndex: 10, sub: 0 };
+  const counts = tracker.emitCounts(9.75);
+  assert.deepEqual(counts, [{ t: 9.7, idx: 10, pulse: false }]);
+  // pide adelantar clock.next hasta last + ½P (ya confirmado)
+  tracker.phaseCand = { err: -0.3, since: 9 };
+  tracker.updateClock({ conf: 0.5, period: P, lastBeat: 9.1, instPeriod: P, instConf: 0.5, autoPeriod: P }, 9.75);
+  assert.ok(tracker.clock.next >= 9.7 + 0.5 * C - 1e-9, `next = ${tracker.clock.next}`);
+  assert.ok(tracker.clock.next <= 9.7 + 1.5 * C + 1e-9, `next = ${tracker.clock.next}`);
+  const [pulse] = tracker.emitCounts(11);
+  assert.equal(pulse.idx, 11);
+  assert.equal(pulse.pulse, true);
+});
+
+test('conteo intermedio sin emitir: no queda en el pasado', () => {
+  const tracker = new BeatTracker({ frameDur: 512 / SR });
+  const P = 0.6;
+  tracker.clock = { period: P, next: 10, index: 5, age: 30, last: 9.4, lastCount: 9.4, countIndex: 10, sub: 0 };
+  tracker.shiftPhase(-0.25, 9.65); // pediría next = 9.75 → intermedio en 9.575
+  const [mid] = tracker.emitCounts(20);
+  assert.equal(mid.pulse, false);
+  assert.ok(mid.t >= 9.65 - 1e-9, `intermedio en ${mid.t}`);
+});
+
+test('countBpm: countFactor · BPM del pulso', () => {
+  const tracker = new BeatTracker({ frameDur: 512 / SR });
+  assert.equal(tracker.countBpm(), null);
+  tracker.clock = { period: 0.6, next: 10, index: 0, age: 0, last: null, lastCount: null, countIndex: 0, sub: 0 };
+  assert.ok(Math.abs(tracker.countBpm() - 200) < 1e-9);
+});
+
+// ---------- energía de onsets por banda ----------
+
+test('worklet: un golpe de 330 Hz es conga, no campana', () => {
+  const { proc, ctx, messages } = loadProcessor();
+  const audio = new Float32Array(SR);
+  const i0 = Math.round(0.5 * SR), n = Math.round(0.12 * SR);
+  for (let i = 0; i < n; i++) audio[i0 + i] = 0.3 * Math.exp((-6 * i) / n) * Math.sin((2 * Math.PI * 330 * i) / SR);
+  for (let i = 0; i + 128 <= audio.length; i += 128) {
+    ctx.currentTime = i / SR;
+    proc.process([[audio.subarray(i, i + 128)]]);
+  }
+  const frames = messages.filter((m) => m.type !== 'init');
+  for (const f of frames) for (const k of ['bass', 'conga', 'bell']) assert.equal(typeof f[k], 'number', k);
+  const hit = frames.reduce((a, b) => (b.conga > a.conga ? b : a));
+  assert.ok(hit.conga > 0);
+  assert.ok(Math.abs(hit.t - 0.5) < 0.05, `golpe en ${hit.t}`);
+  assert.ok(hit.bell < 0.05 * hit.conga, `bell ${hit.bell} vs conga ${hit.conga}`);
+  assert.ok(hit.bass < hit.conga, `bass ${hit.bass} vs conga ${hit.conga}`);
+});
+
+test('bandas: se guardan, se recortan con el historial y changeSource las vacía', () => {
+  const tracker = new BeatTracker({ frameDur: 512 / SR });
+  for (let i = 0; i < 3000; i++) tracker.push({ t: i * 0.01, flux: 1, low: 1, rms: 0.1, bass: 1, conga: 2, bell: 3 });
+  assert.ok(tracker.t.length < 3000, 'debería recortar');
+  for (const k of ['bass', 'conga', 'bell']) assert.equal(tracker[k].length, tracker.t.length, k);
+  assert.equal(tracker.conga.at(-1), 2);
+  tracker.changeSource({ latency: 0 });
+  for (const k of ['bass', 'conga', 'bell']) assert.equal(tracker[k].length, 0, k);
 });
 
 test('latencia de entrada: settings del micrófono + un bloque del worklet', () => {

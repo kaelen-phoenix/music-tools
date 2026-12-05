@@ -23,14 +23,15 @@ micrófono ─► AudioWorklet (FFT, spectral flux total + graves) ─► BeatTr
 | Parte | Archivo | Qué hace |
 |---|---|---|
 | Servidor | `server.js` | Sólo sirve los archivos de `public/`. |
-| Análisis | `public/onset-processor.js` | AudioWorklet: FFT 2048 / hop 512, flux espectral total y de graves (<180 Hz). |
-| Pulso | `public/beat-tracker.js` | Tempo por autocorrelación (con armónicos), fase por filtro comb, reloj tipo PLL, acentos por posición del compás. |
+| Análisis | `public/onset-processor.js` | AudioWorklet: FFT 2048 / hop 512, flux espectral total y de graves (<180 Hz), y por banda: bajo 40–150 Hz, conga 200–400 Hz, campana/clave 2–5 kHz. |
+| Pulso | `public/beat-tracker.js` | Tempo por autocorrelación (con armónicos), fase por filtro comb, reloj tipo PLL en el pulso de blanca; los conteos (corcheas, 2 por pulso) se derivan con `emitCounts`. |
 | UI | `public/app.js` | Conteo visual, clic opcional, “Marcar el 1”, ÷2/×2, osciloscopio de onsets. |
 
 ### Que el número caiga justo con el golpe
 
 - **Fase en vivo:** cuando el conteo está corrido se corrige entero en el próximo tiempo (un desfase grande,
-  después de confirmarlo durante un tiempo), sin repetir ni saltear números.
+  después de confirmarlo durante un tiempo), sin repetir ni saltear números; también entre conteos: ningún
+  intervalo queda fuera de ½–1½ conteo.
 - **Pausa de escucha:** en un break, sólo voces o ruido sigue contando parejo con el último tempo, sin corregir.
 - **Demora del análisis:** el pico del flux de un golpe cae ~7 ms antes del golpe (la ventana de 2048 muestras
   lo ve antes de llegar a su centro); el tracker lo compensa y afina la fase por debajo de un frame.

@@ -14,7 +14,10 @@
 //     sin un pulso claro reciente queda en "pausa de escucha" y no se corrige.
 //     Sólo se vuelve a calcular con un tema nuevo: silencio de 2 s, resetSong(),
 //     o un tempo distinto claro durante ~8 s seguidos.
-//  4. "El 1": heurística sobre los acentos de graves en cada posición del
+//  4. Conteos: la estimación sigue en el pulso (blanca, más estable); la
+//     salsa se cuenta en corcheas, así que cada pulso son `countFactor`
+//     conteos (el pulso y los intermedios equiespaciados): emitCounts().
+//  5. "El 1": heurística sobre los acentos de graves en cada posición del
 //     compás (experimental; el usuario puede fijarlo con "Marcar el 1").
 
 const lowerBound = (arr, x) => {
@@ -70,6 +73,10 @@ export class BeatTracker {
     this.flux = [];
     this.low = [];
     this.rms = [];
+    this.bass = []; // flux por banda: bajo, conga abierta, campana/clave
+    this.conga = [];
+    this.bell = [];
+    this.countFactor = 2; // conteos por pulso (8 conteos = 2 compases = un ciclo de clave)
     this.minConf = 0.08;
     this.trustConf = 0.25; // confianza mínima para que una estimación corrija el reloj
     this.silenceRms = 0.002; // piso absoluto de silencio
@@ -95,7 +102,9 @@ export class BeatTracker {
 
   /** Olvida el tempo acumulado: empieza un tema nuevo desde el tiempo `from`. */
   resetSong(from = this.t[this.t.length - 1] ?? null) {
-    this.clock = null; // { period, next, index, age, last }
+    // { period, next, index, age, last, lastCount, countIndex, sub }: lastCount
+    // es el último conteo emitido y sub cuántos intermedios se emitieron desde last
+    this.clock = null;
     this.tempogram = null;
     this.tgCount = 0;
     this.songStart = from;
@@ -127,6 +136,9 @@ export class BeatTracker {
     this.flux = [];
     this.low = [];
     this.rms = [];
+    this.bass = [];
+    this.conga = [];
+    this.bell = [];
     this.songLevel = 0;
     this.pulseRef = null;
     this.silentFor = 0;
@@ -147,12 +159,15 @@ export class BeatTracker {
     return Math.min(1, this.tgCount / 40);
   }
 
-  push({ t, flux, low, rms }) {
+  push({ t, flux, low, rms, bass = 0, conga = 0, bell = 0 }) {
     // el audio llegó `latency` tarde: el golpe sonó antes de lo que dice el frame
     this.t.push(t - this.latency);
     this.flux.push(flux);
     this.low.push(low);
     this.rms.push(rms);
+    this.bass.push(bass);
+    this.conga.push(conga);
+    this.bell.push(bell);
     const max = Math.ceil((this.windowSec * 2) / this.frameDur);
     if (this.t.length > max * 1.5) {
       const cut = this.t.length - max;
@@ -160,6 +175,9 @@ export class BeatTracker {
       this.flux.splice(0, cut);
       this.low.splice(0, cut);
       this.rms.splice(0, cut);
+      this.bass.splice(0, cut);
+      this.conga.splice(0, cut);
+      this.bell.splice(0, cut);
     }
   }
 
@@ -435,7 +453,7 @@ export class BeatTracker {
     if (!this.clock) {
       let next = est.lastBeat;
       while (next < now) next += est.period;
-      this.clock = { period: est.period, next, index: 0, age: 0, last: null };
+      this.clock = { period: est.period, next, index: 0, age: 0, last: null, lastCount: null, countIndex: 0, sub: 0 };
       this.disagree = 0;
       this.beatObs = [];
       return 'lock';
@@ -491,12 +509,19 @@ export class BeatTracker {
    * Mueve el próximo tiempo sin emitir para que quede en fase, sin que el
    * conteo vuelva atrás ni se apure o se estire más de medio tiempo:
    * clock.next queda entre max(último + ½ período, now) y último + 1½ período.
+   * Si se emiten conteos (emitCounts), también entre el último conteo + ½ y
+   * + 1½ conteo, y los intermedios que faltan no quedan antes de `now`.
    */
   shiftPhase(err, now) {
     const c = this.clock;
     const P = c.period;
-    const lo = Math.max(c.last != null ? c.last + 0.5 * P : -Infinity, now);
-    const hi = c.last != null ? c.last + 1.5 * P : Infinity;
+    let lo = Math.max(c.last != null ? c.last + 0.5 * P : -Infinity, now);
+    let hi = c.last != null ? c.last + 1.5 * P : Infinity;
+    const b = this.countBounds();
+    if (b) {
+      lo = Math.max(lo, b.lo, b.at(now));
+      hi = Math.min(hi, b.hi);
+    }
     // misma fase, un tiempo antes o después: la que entre en el margen y mueva menos
     let best = null;
     for (const k of [0, -1, 1]) {
@@ -516,6 +541,61 @@ export class BeatTracker {
       c.next += c.period;
     }
     return out;
+  }
+
+  /**
+   * Cotas de clock.next a nivel de conteo: el próximo conteo sin emitir (el
+   * intermedio j o, con j = countFactor, el pulso) cae en
+   * last + j·(next − last)/F, y tiene que quedar entre el último conteo + ½ y
+   * + 1½ conteo. at(t): el next con el que ese conteo cae en t. null si no hay
+   * conteos emitidos.
+   */
+  countBounds() {
+    const c = this.clock;
+    if (!c || c.last == null || c.lastCount == null) return null;
+    const F = this.countFactor;
+    const C = c.period / F;
+    const j = c.sub + 1;
+    const at = (t) => c.last + ((t - c.last) * F) / j;
+    return { lo: at(c.lastCount + 0.5 * C), hi: at(c.lastCount + 1.5 * C), at };
+  }
+
+  /**
+   * Emite los conteos hasta `until` (inclusive): [{ t, idx, pulse }]. Cada
+   * pulso del reloj es un conteo (pulse: true) y entre clock.last y clock.next
+   * van countFactor − 1 conteos intermedios equiespaciados. idx es consecutivo.
+   */
+  emitCounts(until) {
+    const c = this.clock;
+    const out = [];
+    if (!c) return out;
+    const F = this.countFactor;
+    for (;;) {
+      // el conteo no se apura ni se estira más de medio conteo, aunque
+      // clock.next se haya movido por fuera de shiftPhase
+      const b = this.countBounds();
+      if (b) c.next = Math.min(b.hi, Math.max(b.lo, c.next));
+      if (c.last != null && c.sub < F - 1) {
+        const t = c.last + ((c.sub + 1) * (c.next - c.last)) / F;
+        if (t > until) break;
+        out.push({ t, idx: c.countIndex++, pulse: false });
+        c.sub++;
+        c.lastCount = t;
+        continue;
+      }
+      if (c.next > until) break;
+      out.push({ t: c.next, idx: c.countIndex++, pulse: true });
+      c.index++;
+      c.last = c.lastCount = c.next;
+      c.sub = 0;
+      c.next += c.period;
+    }
+    return out;
+  }
+
+  /** BPM de conteo (lo que se cuenta al bailar): countFactor · BPM del pulso. */
+  countBpm() {
+    return this.clock ? (this.countFactor * 60) / this.clock.period : null;
   }
 
   /** Período por mínimos cuadrados sobre los beats observados (null si no alcanza). */
