@@ -73,10 +73,47 @@ test('foto → frecuencia: subir, sacar con la cámara y datos de placa real', (
   const side = sideBlock();
   for (const id of ['photoInput', 'photoCamera', 'btnPhotoPlay']) assert.ok(side.includes(`id="${id}"`), `${id} no está en .side`);
   for (const id of ['plateSide', 'plateThickness', 'plateMaterial', 'calFreq']) assert.ok(html.includes(`id="${id}"`), `falta ${id}`);
-  for (const id of ['photoMode', 'photoFreq', 'photoConf', 'realFreq']) assert.ok(html.includes(`id="${id}"`), `falta ${id}`);
+  for (const id of ['photoMatches', 'realFreq', 'btnPhotoPlay']) assert.ok(html.includes(`id="${id}"`), `falta ${id}`);
+  assert.ok(!side.includes('id="photoMatches"'), 'photoMatches no va en .side');
   const text = html.replace(/<[^>]+>/g, ' ');
-  for (const w of ['tamaño', 'espesor', 'material']) assert.match(text, new RegExp(w));
+  for (const w of ['diámetro', 'tamaño', 'espesor', 'material']) assert.match(text, new RegExp(w));
   assert.match(text, /no se sube/);
+});
+
+test('selector de forma de placa en .side', () => {
+  const side = sideBlock();
+  assert.match(side, /id="plateShape"/);
+  const select = side.slice(side.indexOf('id="plateShape"'), side.indexOf('</select>', side.indexOf('id="plateShape"')));
+  assert.match(select, /<option value="square"[^>]*>\s*Cuadrada/);
+  assert.match(select, /<option value="round"[^>]*>\s*Redonda/);
+  assert.match(js, /import \{[^}]*\bROUND_MODES\b[^}]*\} from '\.\/chladni-core\.js'/);
+  assert.match(js, /\$\('plateShape'\)/);
+  assert.match(js, /modeForFrequency\([^)]*,\s*shape\)/);
+  assert.match(js, /createGrains\([^)]*round/);
+  assert.match(js, /stepGrains\([^)]*round/);
+});
+
+test('las 3 figuras más parecidas, tocables, y el aviso cuando no hay figura', () => {
+  assert.match(js, /\.matches\.forEach\(/);
+  assert.match(js, /similarity \* 100/);
+  assert.match(js, /○\(/);
+  const warn = js.indexOf('Ninguna figura de placa se parece a esta imagen');
+  assert.ok(warn > 0, 'falta el aviso');
+  const guard = js.lastIndexOf('recognized', warn);
+  assert.ok(guard > 0 && warn - guard < 400, 'el aviso no depende de recognized');
+});
+
+test('los inputs de frecuencia cubren las dos placas simuladas', async () => {
+  const core = await import('../public/chladni-core.js');
+  const maxes = ['freq', 'sweepFrom', 'sweepTo']
+    .map((id) => Number(html.match(new RegExp(`id="${id}"[^>]*max="(\\d+)"`))[1]));
+  const top = Math.max(...maxes);
+  assert.equal(Number(js.match(/const MAX_HZ = (\d+)/)[1]), top);
+  const freqs = [
+    ...core.MODES.map((d) => core.modeFrequency(d, core.plateBase(core.SIM_PLATE))),
+    ...core.ROUND_MODES.map((d) => core.modeFrequency(d, core.plateBase(core.SIM_ROUND_PLATE, 'round'))),
+  ];
+  for (const f of freqs) assert.ok(f >= 20 && f <= top, `${f} Hz fuera de rango`);
 });
 
 test('la foto se analiza en el navegador', () => {
@@ -124,5 +161,5 @@ test('funciona sin conexión', () => {
   for (const f of ['chladni.html', 'chladni.js', 'chladni-core.js', 'chladni-identify.js', 'chladni-audio.js']) {
     assert.ok(sw.includes(`'${f}'`), `falta ${f} en sw.js`);
   }
-  assert.notEqual(sw.match(/const VERSION = '([^']+)'/)[1], 'tiempo-v10');
+  assert.notEqual(sw.match(/const VERSION = '([^']+)'/)[1], 'tiempo-v12');
 });

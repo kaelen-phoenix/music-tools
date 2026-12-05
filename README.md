@@ -60,19 +60,32 @@ La ambigüedad 1↔5 (qué compás de los dos empieza la frase) no se resuelve a
 
 ## Cimática de arena (`chladni.html`)
 
-Herramienta aparte, con acceso desde la barra lateral del contador. Simula una placa cuadrada de aluminio
-(24 cm, 1 mm) con arena: cada frecuencia excita el modo (m,n) más cercano y los granos se juntan en sus
-líneas nodales, con una transición de 0.6 s al cambiar de figura (física en `public/chladni-core.js`).
+Herramienta aparte, con acceso desde la barra lateral del contador. Simula una placa de aluminio de 1 mm
+con arena, **cuadrada** (24 cm de lado) o **redonda** (24 cm de diámetro), con el selector “Placa”: cada
+frecuencia excita el modo más cercano de esa placa y los granos se juntan en sus líneas nodales, con una
+transición de 0.6 s al cambiar de figura (física en `public/chladni-core.js`). La placa cuadrada tiene todos
+los modos (m,n,±) con 0 ≤ m ≤ n ≤ 12 sin figuras repetidas; la redonda, los modos de Bessel ○(d,c) con
+d diámetros nodales (0–8) y c círculos nodales (0–5). Los dos catálogos están ordenados por frecuencia y
+caen entre 20 Hz y ~13 kHz en las placas simuladas.
 Se puede hacer sonar un tono (frecuencia, nota o barrido) o escuchar el micrófono o el audio del
 dispositivo con el mismo selector de fuente del contador: la figura sigue el tono dominante y cada golpe
 sacude la arena (`public/chladni-audio.js`).
 
 Al revés, **foto → frecuencia**: subís o sacás una foto de una figura de Chladni y la herramienta la compara
-con las figuras simuladas (tolera arena clara u oscura, giros, ruido y recortes; `public/chladni-identify.js`).
-Muestra el modo, la frecuencia que lo produce en la placa simulada y una confianza, y con “Sonar la figura”
-la hace sonar y la simula al lado de la foto. En una placa real la frecuencia depende del tamaño, el espesor
-y el material: en “Placa real” podés cargar esos datos, o una frecuencia que ya mediste de algún modo, para
-estimarla. La foto se analiza en el navegador y no se sube a ningún servidor.
+con las figuras simuladas de las dos placas (tolera arena clara u oscura, giros, ruido y recortes;
+`public/chladni-identify.js`). Primero hace un barrido grueso de todos los modos y después afina los
+mejores, con plantillas que se calculan una sola vez. Muestra las **3 figuras más parecidas** con su
+frecuencia en la placa simulada y el porcentaje de parecido: tocar una cambia la placa a su forma, la
+muestra y la hace sonar. Si ninguna se parece de verdad (ruido, o un dibujo geométrico de escalones rectos
+como una chakana, que una placa no produce) lo dice en vez de forzar una figura.
+En una placa real la frecuencia depende del tamaño, el espesor y el material: en “Placa real” podés cargar
+el lado o el diámetro, el espesor y el material, o una frecuencia que ya mediste de algún modo de la misma
+forma, para estimarla. La foto se analiza en el navegador y no se sube a ningún servidor.
+
+Aproximaciones físicas: la placa cuadrada usa la superposición clásica de cosenos de placa libre
+(f ∝ m²+n², con un pequeño desempate para los modos degenerados y los «−»); la redonda usa
+u = J_d(k·r)·cos(d·θ) con k en los ceros de J_d' y f ∝ k², sin los modos rígidos (0,0) y (1,0).
+Son modelos de forma, no soluciones exactas de la placa libre: la frecuencia real es una estimación.
 
 ## Investigación: qué se puede reutilizar
 

@@ -153,6 +153,10 @@ main.chladni { grid-template-rows: auto minmax(0, 1fr); }
 .chladni #photoPreview { width: 100%; height: 100%; min-height: 0; object-fit: contain; }
 .chladni #photoPreview[hidden], .chladni .photo-result[hidden] { display: none; }
 .chladni .photo-result .hint { flex-basis: 100%; text-align: center; }
+.chladni .matches { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; flex-basis: 100%; }
+.chladni .matches[hidden] { display: none; }
+.chladni .matches button { font: inherit; font-size: 12px; padding: 4px; border-radius: 6px; line-height: 1.2; }
+.chladni .matches button.chosen { border-color: var(--accent2); color: var(--accent2); }
 .chladni .real-plate { display: grid; gap: 4px; font-size: 12px; }
 .chladni .real-plate summary { cursor: pointer; color: var(--muted); }
 .chladni .status { font-size: 14px; }
@@ -167,6 +171,7 @@ main.chladni { grid-template-rows: auto minmax(0, 1fr); }
   .chladni .plate-wrap { padding: 4px; }
   .chladni .views { grid-auto-flow: row; grid-auto-rows: minmax(0, 1fr); }
   .chladni .status, .chladni .readout { font-size: 11px; }
+  .chladni .matches button { font-size: 10px; padding: 3px 2px; }
 }
 /* celular acostado: la placa a la izquierda, controles a la derecha */
 @media (max-height: 500px) {
@@ -175,5 +180,6 @@ main.chladni { grid-template-rows: auto minmax(0, 1fr); }
   .chladni .side button, .chladni .side select, .chladni .side input, .chladni .side .back { font-size: 12px; padding: 3px 6px; }
   .chladni .plate-wrap { grid-template-rows: minmax(0, 1fr) auto auto; }
   .chladni .photo-result .hint { display: none; }
+  .chladni .matches button { font-size: 11px; padding: 2px 4px; }
   .chladni .status { display: none; }
 }
