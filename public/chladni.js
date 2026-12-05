@@ -1,8 +1,8 @@
 // Cimática de arena: suena un tono (o se escucha el micrófono o el audio del
-// dispositivo) y la arena de una placa cuadrada simulada se junta en las líneas nodales.
-// Al revés: una foto de una figura se compara con las simuladas para saber qué modo es.
+// dispositivo) y la arena de una placa simulada (cuadrada o redonda) se junta en las líneas nodales.
+// Al revés: una foto de una figura se compara con las simuladas de las dos placas para saber qué modo es.
 import {
-  MODES, MATERIALS, SIM_PLATE, plateBase, modeFrequency, modeForFrequency, vibrationAmplitude, noteToFrequency,
+  MODES, ROUND_MODES, MATERIALS, SIM_PLATE, SIM_ROUND_PLATE, plateBase, modeFrequency, modeForFrequency, vibrationAmplitude, noteToFrequency,
   realFrequency, modeField, blendField, createGrains, stepGrains,
 } from './chladni-core.js';
 import { dominantFrequency, createOnsetDetector } from './chladni-audio.js';
@@ -15,13 +15,14 @@ const ui = {
   freq: $('freq'), note: $('note'), btnTone: $('btnTone'), sweepFrom: $('sweepFrom'), sweepTo: $('sweepTo'),
   btnSweep: $('btnSweep'), source: $('source'), sourceHint: $('sourceHint'), btnListen: $('btnListen'),
   photoInput: $('photoInput'), photoCamera: $('photoCamera'), photoPreview: $('photoPreview'), btnPhotoPlay: $('btnPhotoPlay'),
-  photoResult: $('photoResult'), photoMode: $('photoMode'), photoFreq: $('photoFreq'), photoConf: $('photoConf'), realFreq: $('realFreq'),
+  photoResult: $('photoResult'), photoMatches: $('photoMatches'), realFreq: $('realFreq'), plateShape: $('plateShape'),
   plateSide: $('plateSide'), plateThickness: $('plateThickness'), plateMaterial: $('plateMaterial'), calMode: $('calMode'), calFreq: $('calFreq'),
 };
 
-const F1 = plateBase(SIM_PLATE);
+const F1 = { square: plateBase(SIM_PLATE), round: plateBase(SIM_ROUND_PLATE, 'round') };
+const CATALOG = { square: MODES, round: ROUND_MODES };
 const MIN_HZ = 20;
-const MAX_HZ = 4000;
+const MAX_HZ = 14000; // cubre el modo más agudo de las dos placas simuladas (~13.3 kHz)
 const FADE = 0.6; // s de la transición entre figuras
 const SWEEP_SEC = 12; // duración del barrido
 const GRAINS = matchMedia('(max-width: 520px)').matches ? 2500 : 4000;
@@ -30,14 +31,18 @@ const PHOTO_MAX = 400; // lado mayor, en px, con el que se analiza la foto
 
 const setStatus = (msg) => { ui.status.textContent = msg; };
 const clampHz = (f) => Math.min(MAX_HZ, Math.max(MIN_HZ, f));
-const modeName = ({ m, n, sign }) => `(${m},${n},${sign === '-' ? '−' : '+'})`;
+const modeName = (mode) => (mode.shape === 'round'
+  ? `○(${mode.d},${mode.c})`
+  : `(${mode.m},${mode.n},${mode.sign === '-' ? '−' : '+'})`);
 
 // ---------- simulación ----------
 
+let shape = 'square'; // forma de la placa simulada: 'square' o 'round'
+
 const sim = {
   grains: createGrains(GRAINS),
-  from: modeForFrequency(Number(ui.freq.value), F1),
-  to: modeForFrequency(Number(ui.freq.value), F1),
+  from: modeForFrequency(Number(ui.freq.value), F1.square),
+  to: modeForFrequency(Number(ui.freq.value), F1.square),
   fadeStart: -Infinity,
   freq: null, // frecuencia que está excitando la placa (null: quieta)
   amp: 0,
@@ -47,7 +52,7 @@ const sim = {
 // Cambia la figura de destino; si ya había una transición, parte de la que domina.
 function aimAt(freq) {
   sim.freq = freq;
-  const mode = modeForFrequency(freq, F1);
+  const mode = modeForFrequency(freq, F1[shape], shape);
   if (mode === sim.to) return;
   const now = performance.now() / 1000;
   if (now - sim.fadeStart < FADE / 2) sim.to = mode; // recién empezaba: solo cambia el destino
@@ -55,6 +60,18 @@ function aimAt(freq) {
 }
 
 const fadeWeight = (now) => (now - sim.fadeStart) / FADE;
+
+// Cambia la forma de la placa: catálogo, f1 y dibujo nuevos, y la arena repartida de nuevo.
+function setShape(next) {
+  ui.plateShape.value = next;
+  if (next === shape) return;
+  shape = next;
+  sim.grains = createGrains(GRAINS, Math.random, { round: shape === 'round' });
+  sim.from = sim.to = modeForFrequency(sim.freq ?? (Number(ui.freq.value) || 211), F1[shape], shape);
+  sim.fadeStart = -Infinity;
+  fillCalModes();
+  showRealFrequency();
+}
 
 function drawPlate() {
   const cv = ui.plate;
@@ -68,7 +85,13 @@ function drawPlate() {
   const ox = (cv.width - side) / 2;
   const oy = (cv.height - side) / 2;
   g.fillStyle = '#2b2622';
-  g.fillRect(ox, oy, side, side);
+  if (shape === 'round') {
+    g.beginPath();
+    g.arc(ox + side / 2, oy + side / 2, side / 2, 0, 2 * Math.PI);
+    g.fill();
+  } else {
+    g.fillRect(ox, oy, side, side);
+  }
   // la placa tiembla un poco cuando vibra fuerte o con un golpe
   const jitter = (sim.amp * 0.6 + sim.kick * 3) * dpr;
   const jx = (Math.random() - 0.5) * jitter;
@@ -90,7 +113,7 @@ function frame(ms) {
   const { from, to } = sim;
   const field = w >= 1 ? (x, y) => modeField(to, x, y) : (x, y) => blendField(from, to, w, x, y);
   if (sim.freq != null) {
-    const res = vibrationAmplitude(sim.freq, modeFrequency(sim.to, F1));
+    const res = vibrationAmplitude(sim.freq, modeFrequency(sim.to, F1[shape]));
     // con música la figura sigue la nota aunque no caiga justo en la resonancia
     sim.amp = listen ? 0.6 + 0.4 * res : 0.2 + 0.8 * res;
     ui.modeLabel.textContent = modeName(to);
@@ -99,7 +122,7 @@ function frame(ms) {
   } else {
     sim.amp = 0;
   }
-  if (sim.amp > 0 || sim.kick > 0) stepGrains(sim.grains, field, { dt, amp: sim.amp, kick: sim.kick });
+  if (sim.amp > 0 || sim.kick > 0) stepGrains(sim.grains, field, { dt, amp: sim.amp, kick: sim.kick, round: shape === 'round' });
   sim.kick = 0;
   drawPlate();
   requestAnimationFrame(frame);
@@ -295,9 +318,9 @@ ui.source.onchange = () => {
 
 // ---------- foto → frecuencia ----------
 
-let photo = null; // {mode, simFrequency, confidence}
+let photo = null; // resultado de identifyMode: {mode, simFrequency, confidence, recognized, matches, ranking}
+let chosen = null; // candidato elegido de photo.matches: {mode, simFrequency, similarity}
 
-// Lee la foto en un canvas local (achicada) y devuelve {width, height, data: RGBA}.
 async function readPhoto(file) {
   const url = URL.createObjectURL(file);
   try {
@@ -332,21 +355,52 @@ async function onPhoto(input) {
   photo = identifyMode(image);
   ui.photoPreview.hidden = false;
   ui.photoResult.hidden = false;
+  ui.photoMatches.replaceChildren();
+  if (!photo.recognized) {
+    // nada se parece de verdad: no se fuerza ninguna figura ni se mueve la simulación
+    chosen = null;
+    ui.photoMatches.hidden = true;
+    ui.btnPhotoPlay.hidden = true;
+    ui.realFreq.textContent = '–';
+    return setStatus('Ninguna figura de placa se parece a esta imagen: probá con una foto de frente y con la placa entera');
+  }
+  ui.photoMatches.hidden = false;
   ui.btnPhotoPlay.hidden = false;
-  ui.photoMode.textContent = modeName(photo.mode);
-  ui.photoFreq.textContent = `${Math.round(photo.simFrequency)} Hz`;
-  ui.photoConf.textContent = `${Math.round(photo.confidence * 100)} %`;
+  photo.matches.forEach((match, i) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = `${modeName(match.mode)} · ${Math.round(match.simFrequency)} Hz · ${Math.round(match.similarity * 100)} %`;
+    b.onclick = () => { choose(i); playChosen(); };
+    ui.photoMatches.append(b);
+  });
+  choose(0);
+  setStatus(`La foto se parece más a ${modeName(chosen.mode)}: tocá una de las 3 figuras para escucharla`);
+  if (!listen && !tone) aimAt(chosen.simFrequency); // la simulación muestra la figura al lado
+}
+
+// Elige uno de los 3 candidatos: pasa la placa a su forma y calcula su frecuencia real.
+function choose(i) {
+  chosen = photo.matches[i];
+  [...ui.photoMatches.children].forEach((b, k) => b.classList.toggle('chosen', k === i));
+  setShape(chosen.mode.shape);
   showRealFrequency();
-  setStatus(photo.confidence < 0.3
-    ? 'No se reconoce bien la figura: probá con una foto más de frente y con la placa entera'
-    : `La foto parece el modo ${modeName(photo.mode)}: tocá “Sonar la figura” para compararla`);
-  if (!listen && !tone) aimAt(photo.simFrequency); // la simulación muestra la figura al lado
+}
+
+function playChosen() {
+  if (!chosen) return;
+  stopListening();
+  sweep = null;
+  ui.btnSweep.textContent = 'Barrer';
+  ui.freq.value = Math.round(chosen.simFrequency);
+  ui.note.value = '';
+  playFreq(chosen.simFrequency);
+  setStatus(`Sonando ${modeName(chosen.mode)} de la foto en la placa simulada`);
 }
 
 // Datos de placa real: calibración si hay frecuencia conocida, si no lado, espesor y material.
 function realOptions() {
   const cal = Number(ui.calFreq.value);
-  if (ui.calFreq.value !== '') return { calibration: { mode: MODES[Number(ui.calMode.value)], freq: cal } };
+  if (ui.calFreq.value !== '') return { calibration: { mode: CATALOG[shape][Number(ui.calMode.value)], freq: cal } };
   if (ui.plateSide.value === '' && ui.plateThickness.value === '') return null;
   return {
     plate: {
@@ -358,30 +412,27 @@ function realOptions() {
 }
 
 function showRealFrequency() {
-  if (!photo) return;
+  if (!chosen) return;
   const opts = realOptions();
-  const f = opts && realFrequency(photo.mode, opts);
+  const f = opts && realFrequency(chosen.mode, opts);
   ui.realFreq.textContent = !opts ? 'sin datos' : f == null ? 'datos inválidos' : `≈ ${Math.round(f)} Hz`;
 }
 
 for (const [key, { label }] of Object.entries(MATERIALS)) ui.plateMaterial.add(new Option(label, key));
 ui.plateMaterial.value = SIM_PLATE.material;
-MODES.forEach((mode, i) => ui.calMode.add(new Option(modeName(mode), String(i))));
+// #calMode lista los modos de la placa elegida en #plateShape
+function fillCalModes() {
+  ui.calMode.replaceChildren(...CATALOG[shape].map((mode, i) => new Option(modeName(mode), String(i))));
+}
+fillCalModes();
 for (const el of [ui.plateSide, ui.plateThickness, ui.plateMaterial, ui.calMode, ui.calFreq]) el.oninput = showRealFrequency;
 
 ui.photoInput.onchange = () => onPhoto(ui.photoInput);
 ui.photoCamera.onchange = () => onPhoto(ui.photoCamera);
 
-ui.btnPhotoPlay.onclick = () => {
-  if (!photo) return;
-  stopListening();
-  sweep = null;
-  ui.btnSweep.textContent = 'Barrer';
-  ui.freq.value = Math.round(photo.simFrequency);
-  ui.note.value = '';
-  playFreq(photo.simFrequency);
-  setStatus(`Sonando el modo ${modeName(photo.mode)} de la foto en la placa simulada`);
-};
+ui.btnPhotoPlay.onclick = playChosen;
+
+ui.plateShape.onchange = () => setShape(ui.plateShape.value);
 
 aimAt(Number(ui.freq.value));
 sim.freq = null;
