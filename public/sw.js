@@ -3,7 +3,7 @@
 const VERSION = 'tiempo-v11';
 const FILES = [
   './', 'index.html', 'style.css', 'app.js', 'beat-tracker.js', 'onset-processor.js', 'mic-support.js', 'sources.js',
-  'chladni-core.js',
+  'chladni-core.js', 'chladni-identify.js',
   'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',
 ];
 
