@@ -1,6 +1,9 @@
 // AudioWorklet: calcula el "spectral flux" (cuánto crece la energía espectral
 // entre ventanas) en toda la banda y en graves (<180 Hz). Es la señal de
 // "ataques" sobre la que se estima el tempo y la fase de los tiempos.
+// Además, el flux de tres bandas de la percusión de salsa (para ubicar el 1):
+// bajo (40–150 Hz), conga abierta (200–400 Hz) y campana/clave (2–5 kHz),
+// como flux positivo promedio por bin de la banda.
 
 function makeFFT(n) {
   const levels = Math.log2(n);
@@ -59,6 +62,8 @@ class OnsetProcessor extends AudioWorkletProcessor {
     this.fft = makeFFT(this.N);
     this.lowMax = Math.max(2, Math.round((180 * this.N) / sampleRate));
     this.highMax = Math.min(this.N / 2 - 1, Math.round((10000 * this.N) / sampleRate));
+    const bin = (hz) => Math.min(this.N / 2 - 1, Math.max(1, Math.round((hz * this.N) / sampleRate)));
+    this.bands = { bass: [bin(40), bin(150)], conga: [bin(200), bin(400)], bell: [bin(2000), bin(5000)] };
     this.port.postMessage({ type: 'init', frameDur: this.hop / sampleRate });
   }
 
@@ -92,6 +97,8 @@ class OnsetProcessor extends AudioWorkletProcessor {
 
     let flux = 0;
     let low = 0;
+    let bass = 0, conga = 0, bell = 0;
+    const { bass: [b0, b1], conga: [c0, c1], bell: [h0, h1] } = this.bands;
     for (let k = 1; k <= this.highMax; k++) {
       const m = Math.log1p((1000 * Math.hypot(re[k], im[k])) / N);
       const d = m - prev[k];
@@ -99,10 +106,17 @@ class OnsetProcessor extends AudioWorkletProcessor {
       if (d > 0) {
         flux += d;
         if (k <= this.lowMax) low += d;
+        if (k >= b0 && k <= b1) bass += d;
+        else if (k >= c0 && k <= c1) conga += d;
+        else if (k >= h0 && k <= h1) bell += d;
       }
     }
+    // por banda, el promedio por bin (las bandas tienen anchos muy distintos)
+    bass /= b1 - b0 + 1;
+    conga /= c1 - c0 + 1;
+    bell /= h1 - h0 + 1;
     // tiempo (reloj del AudioContext) del centro de la ventana analizada
-    this.port.postMessage({ t: tEnd - N / 2 / sampleRate, flux, low, rms: Math.sqrt(energy / N) });
+    this.port.postMessage({ t: tEnd - N / 2 / sampleRate, flux, low, rms: Math.sqrt(energy / N), bass, conga, bell });
   }
 }
 
