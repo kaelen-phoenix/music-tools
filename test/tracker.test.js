@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { BeatTracker, chooseCountFactor, FACTOR_CONFIRM } from '../public/beat-tracker.js';
 import { inputLatency } from '../public/mic-support.js';
-import { TEMPLATES, accumulate, findOne, confirmOne, accentOf, CLAVE_MIN } from '../public/downbeat.js';
+import { TEMPLATES, accumulate, findOne, confirmOne, accentOf, numberCount, CLAVE_MIN } from '../public/downbeat.js';
 
 const SR = 44100;
 // Convención de DJ (Virtual DJ, etc.): la salsa a 190 pasos/min se lee 95 BPM
@@ -790,4 +790,18 @@ test('accentOf: On1 resalta 1 y 5, On2 resalta 2 y 6', () => {
   const on = (mode) => [1, 2, 3, 4, 5, 6, 7, 8].filter((n) => accentOf(n, mode));
   assert.deepEqual(on('on1'), [1, 5]);
   assert.deepEqual(on('on2'), [2, 6]);
+});
+
+test('numberCount: el 1 confirmado se aplica cuando toca un 1, sin volver atrás', () => {
+  let st = { offset: 0, next: null };
+  const shown = [];
+  for (let idx = 0; idx < 20; idx++) {
+    if (idx === 3) st = { ...st, next: 6 }; // se confirma el 1 en idx ≡ 6
+    const r = numberCount(st, idx);
+    st = r.state;
+    shown.push(r.n);
+  }
+  assert.deepEqual(shown, [1, 2, 3, 4, 5, 6, 1, 2, 3, 4, 5, 6, 7, 8, 1, 2, 3, 4, 5, 6]);
+  assert.equal(st.offset, 6);
+  assert.equal(st.next, null);
 });

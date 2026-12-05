@@ -117,6 +117,7 @@ audio { width: 100%; }
 .bpm-big b { font-size: clamp(56px, 14vw, 88px); line-height: 1; font-weight: 800; font-variant-numeric: tabular-nums; color: var(--accent2); letter-spacing: -0.02em; }
 .bpm-big b.tuning { color: var(--muted); }
 .bpm-big span { font-size: 20px; font-weight: 700; color: var(--muted); }
+.bpm-big .pulse-bpm { font-size: 14px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 
 /* celular */
 main { padding-top: max(12px, env(safe-area-inset-top)); padding-bottom: max(12px, env(safe-area-inset-bottom)); }

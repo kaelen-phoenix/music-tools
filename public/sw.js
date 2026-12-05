@@ -1,6 +1,6 @@
 // Service worker: guarda la app para que abra sin conexión.
 // Cambiá VERSION cuando subas cambios para que los celulares se actualicen.
-const VERSION = 'tiempo-v13';
+const VERSION = 'tiempo-v14';
 const FILES = [
   './', 'index.html', 'style.css', 'app.js', 'beat-tracker.js', 'downbeat.js', 'onset-processor.js', 'mic-support.js', 'sources.js',
   'chladni.html', 'chladni.js', 'chladni-core.js', 'chladni-identify.js', 'chladni-audio.js',

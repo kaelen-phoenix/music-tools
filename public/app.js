@@ -1,5 +1,5 @@
 import { BeatTracker } from './beat-tracker.js';
-import { accumulate, findOne, confirmOne, accentOf } from './downbeat.js';
+import { accumulate, findOne, confirmOne, accentOf, numberCount } from './downbeat.js';
 import { micSupportError } from './mic-support.js';
 import { displayAudioSupport, pickSource, openSource, onSourceEnded, sourceLatency } from './sources.js';
 
@@ -9,7 +9,7 @@ const ui = {
   btnTap: $('btnTap'), btnAuto: $('btnAuto'),
   btnNewSong: $('btnNewSong'), settled: $('settled'),
   status: $('status'), big: $('big'), cells: [...$('cells').children],
-  bpm: $('bpm'), conf: $('conf'), oneMode: $('oneMode'),
+  bpm: $('bpm'), pulseBpm: $('pulseBpm'), conf: $('conf'), oneMode: $('oneMode'),
   onMode: $('onMode'),
   offset: $('offset'), offsetVal: $('offsetVal'), click: $('click'),
   scope: $('scope'),
@@ -24,7 +24,8 @@ function freshSession() {
     ctx: null, stream: null, sourceNode: null, worklet: null, fileMode: false,
     kind: 'mic', offEnded: null, switching: false,
     tracker: null, beats: [], queue: [], shown: null,
-    oneOffset: 0, manualOne: false, pending: null, pendingCount: 0, oneFound: null,
+    // one.offset: idx mod 8 del 1 vigente; one.next: 1 confirmado que se aplica cuando toca un 1
+    one: { offset: 0, next: null }, manualOne: false, pending: null, pendingCount: 0, oneFound: null,
     analysisTimer: 0, raf: 0, lastEst: null,
   };
 }
@@ -182,9 +183,10 @@ function analyze() {
   if (event === 'lock') {
     s.beats = [];
     s.queue = [];
-    s.oneOffset = 0;
+    s.one = { offset: 0, next: null };
     s.manualOne = false;
     s.pending = null;
+    s.oneFound = null;
     setOneMode();
     s.announcedStable = false;
     setStatus('¡Pulso encontrado! Afinando el tempo…');
@@ -219,10 +221,13 @@ function updateDownbeat() {
   const { tracker } = s;
   if (s.manualOne || !tracker.clock) return;
   s.oneFound = findOne(accumulate(tracker, s.beats, tracker.clock.period / tracker.countFactor));
-  const st = confirmOne({ offset: s.oneOffset, pending: s.pending, n: s.pendingCount }, s.oneFound);
-  s.oneOffset = st.offset;
+  // se compara con el 1 que ya está por aplicarse, si lo hay
+  const target = s.one.next ?? s.one.offset;
+  const st = confirmOne({ offset: target, pending: s.pending, n: s.pendingCount }, s.oneFound);
+  if (st.offset !== target) s.one.next = st.offset === s.one.offset ? null : st.offset;
   s.pending = st.pending;
   s.pendingCount = st.n;
+  setOneMode();
 }
 
 function tapOne() {
@@ -235,9 +240,11 @@ function tapOne() {
   const candidates = [...s.beats.slice(-4), ...(next ? [next] : [])];
   if (!candidates.length) return;
   const nearest = candidates.reduce((a, b) => (Math.abs(b.t - t) < Math.abs(a.t - t) ? b : a));
-  s.oneOffset = ((nearest.idx % 8) + 8) % 8;
+  s.one = { offset: ((nearest.idx % 8) + 8) % 8, next: null };
   s.manualOne = true;
   s.pending = null;
+  // lo ya agendado se renumera con el 1 marcado
+  for (const q of s.queue) q.n = countOf(q.idx);
   setOneMode();
 }
 
@@ -252,7 +259,7 @@ function displayOffset() {
 }
 
 function countOf(idx) {
-  return ((((idx - s.oneOffset) % 8) + 8) % 8) + 1;
+  return ((((idx - s.one.offset) % 8) + 8) % 8) + 1;
 }
 
 function tick() {
@@ -261,24 +268,26 @@ function tick() {
   const now = ctx.currentTime;
 
   for (const beat of tracker.emitCounts(now + LOOKAHEAD)) {
-    s.beats.push(beat);
+    // el número se fija al emitir el conteo, con el 1 vigente en ese momento
+    const { n, state } = numberCount(s.one, beat.idx);
+    s.one = state;
+    s.beats.push({ ...beat, n });
     if (s.beats.length > 64) s.beats.shift();
     const at = beat.t + displayOffset();
-    s.queue.push({ at, idx: beat.idx });
-    if (ui.click.checked) scheduleClick(at, beat.idx);
+    s.queue.push({ at, idx: beat.idx, n });
+    if (ui.click.checked) scheduleClick(at, n);
   }
 
   let current = null;
   while (s.queue.length && s.queue[0].at <= now) current = s.queue.shift();
-  if (current) showBeat(countOf(current.idx));
+  if (current) showBeat(current.n);
 
   drawScope(now);
 }
 
-function scheduleClick(at, idx) {
+function scheduleClick(at, n) {
   const { ctx } = s;
   if (at < ctx.currentTime) return;
-  const n = countOf(idx);
   if (n === 4 || n === 8) return;
   const osc = ctx.createOscillator();
   const g = ctx.createGain();
@@ -337,7 +346,7 @@ function drawScope(now) {
   g.font = '12px system-ui';
   for (const b of s.beats) {
     if (b.t < t0) continue;
-    const n = countOf(b.idx);
+    const { n } = b;
     g.fillStyle = !accentOf(n, ui.onMode.value) ? '#5a4d44' : n <= 2 ? '#ff5a36' : '#ffb238';
     g.fillRect(x(b.t) - 1, 0, 2, H - 16);
     g.fillText(String(n), x(b.t) - 3, H - 3);
@@ -366,13 +375,17 @@ document.addEventListener('visibilitychange', () => {
 function setStatus(text) { ui.status.textContent = text; }
 function showBpm(est = s?.lastEst) {
   const t = s?.tracker;
-  const bpm = t?.clock ? 60 / t.clock.period : null;
+  // grande: el BPM de conteo (lo que se baila, 1..8); chico: el del pulso que sigue el reloj
+  const bpm = t?.clock ? t.countBpm() : null;
+  const pulse = t?.clock ? 60 / t.clock.period : est?.bpm;
   // 2 decimales cuando el BPM ya es exacto (como Virtual DJ), 1 mientras se afina
-  ui.bpm.textContent = bpm ? bpm.toFixed(t.precise ? 2 : 1) : est ? `~${est.bpm.toFixed(1)}` : '–';
+  ui.bpm.textContent = bpm ? bpm.toFixed(t.precise ? 2 : 1) : est && t ? `~${(est.bpm * t.countFactor).toFixed(1)}` : '–';
   ui.bpm.classList.toggle('tuning', !t?.precise);
+  ui.pulseBpm.textContent = pulse ? `(pulso ${pulse.toFixed(1)})` : '';
 }
 function setOneMode() {
-  ui.oneMode.textContent = s?.manualOne ? 'manual' : 'auto (experimental)';
+  const found = s?.oneFound;
+  ui.oneMode.textContent = s?.manualOne ? 'manual' : found ? `auto ${Math.round(found.conf * 100)}%` : 'auto –';
   ui.btnAuto.hidden = !s?.manualOne;
 }
 
@@ -406,6 +419,10 @@ document.addEventListener('keydown', (e) => {
   if (e.code === 'Space' && e.target === document.body) { e.preventDefault(); tapOne(); }
 });
 ui.btnAuto.onclick = () => { if (s) { s.manualOne = false; s.pending = null; setOneMode(); } };
+try { if (localStorage.getItem('tiempo.onMode') === 'on2') ui.onMode.value = 'on2'; } catch { /* sin almacenamiento */ }
+ui.onMode.onchange = () => {
+  try { localStorage.setItem('tiempo.onMode', ui.onMode.value); } catch { /* sin almacenamiento */ }
+};
 ui.offset.oninput = () => (ui.offsetVal.textContent = ui.offset.value);
 ui.btnNewSong.onclick = () => {
   if (!s) return;

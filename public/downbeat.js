@@ -132,6 +132,18 @@ export function confirmOne(state, found, minConf = 0.2) {
   return { ...state, pending: cand, n };
 }
 
+/**
+ * Número (1..8) del conteo idx. state { offset, next }: next es un 1 confirmado
+ * que todavía no se aplicó; se aplica cuando llega el conteo que es su 1, así
+ * el próximo número mostrado es 1 y fuera de eso la secuencia no salta ni
+ * vuelve atrás. Devuelve { n, state }.
+ */
+export function numberCount(state, idx) {
+  const mod8 = (x) => ((x % 8) + 8) % 8;
+  const st = state.next != null && mod8(idx) === state.next ? { offset: state.next, next: null } : state;
+  return { n: mod8(idx - st.offset) + 1, state: st };
+}
+
 /** Conteos resaltados (y con otro clic): 1 y 5 bailando On1, 2 y 6 On2. */
 export function accentOf(n, mode = 'on1') {
   return mode === 'on2' ? n === 2 || n === 6 : n === 1 || n === 5;
