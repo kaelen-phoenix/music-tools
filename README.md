@@ -25,6 +25,7 @@ micrófono ─► AudioWorklet (FFT, spectral flux total + graves) ─► BeatTr
 | Servidor | `server.js` | Sólo sirve los archivos de `public/`. |
 | Análisis | `public/onset-processor.js` | AudioWorklet: FFT 2048 / hop 512, flux espectral total y de graves (<180 Hz), y por banda: bajo 40–150 Hz, conga 200–400 Hz, campana/clave 2–5 kHz. |
 | Pulso | `public/beat-tracker.js` | Tempo por autocorrelación (con armónicos), fase por filtro comb, reloj tipo PLL en el pulso de blanca; los conteos (corcheas, 2 por pulso) se derivan con `emitCounts`; un árbitro de octava elige 1, 2 o 4 conteos por pulso (margen 15 %, confirmado, sólo ≥2 si hay golpes a mitad de pulso). |
+| El 1 | `public/downbeat.js` | Ubica el 1 con plantillas por banda en las 16 posiciones (medios conteos) del ciclo de 8 conteos; On1/On2 sólo cambia qué conteos se resaltan. |
 | UI | `public/app.js` | Conteo visual, clic opcional, “Marcar el 1”, ÷2/×2, osciloscopio de onsets. |
 
 ### Que el número caiga justo con el golpe
@@ -54,10 +55,13 @@ sigue con el último tempo y se realinea con la fuente nueva (`BeatTracker.chang
 
 Encontrar el **pulso** es un problema resuelto; encontrar **dónde está el 1** (downbeat) en salsa no lo es:
 los modelos genéricos fallan porque el acento de la salsa no cae en el 1 (bajo anticipado, conga en el 4, clave).
-La app usa una heurística: mide los acentos de graves en cada posición del compás y, en modo *tumbao*,
-asume que el acento fuerte cae en el **4** → el siguiente es el 1. Es **experimental**; por eso existe
-**“Marcar el 1”** (o barra espaciadora): tocás una vez sobre el 1 y el conteo queda fijo.
-La ambigüedad 1↔5 (qué compás de los dos empieza la frase) no se resuelve automáticamente.
+Por eso no se usa el acento de graves: se acumula la energía de ataques de tres bandas (bajo, conga abierta,
+campana/clave) en las 16 posiciones del ciclo de 8 conteos y se compara con plantillas para las 8 rotaciones:
+conga abierta en 4, 4½, 8, 8½; campana en 1, 3, 5, 7; bajo en 2½, 4, 6½, 8. Eso ubica el 1 módulo 4; la clave
+3-2 (1, 2½, 4, 6, 7) decide entre el 1 y el 5 sólo si su detección tiene confianza (si no, se queda con el más
+cercano al actual). Un cambio se confirma con 3 actualizaciones seguidas. Sigue existiendo **“Marcar el 1”**
+(o barra espaciadora): tocás una vez sobre el 1 y el conteo queda fijo. En Ajustes, **On1/On2** sólo cambia
+qué conteos se resaltan (1 y 5, o 2 y 6), no dónde está el 1.
 
 ## Cimática de arena (`chladni.html`)
 

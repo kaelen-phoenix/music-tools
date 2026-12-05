@@ -1,4 +1,5 @@
 import { BeatTracker } from './beat-tracker.js';
+import { accumulate, findOne, confirmOne, accentOf } from './downbeat.js';
 import { micSupportError } from './mic-support.js';
 import { displayAudioSupport, pickSource, openSource, onSourceEnded, sourceLatency } from './sources.js';
 
@@ -9,7 +10,7 @@ const ui = {
   btnNewSong: $('btnNewSong'), settled: $('settled'),
   status: $('status'), big: $('big'), cells: [...$('cells').children],
   bpm: $('bpm'), conf: $('conf'), oneMode: $('oneMode'),
-  oneHeuristic: $('oneHeuristic'),
+  onMode: $('onMode'),
   offset: $('offset'), offsetVal: $('offsetVal'), click: $('click'),
   scope: $('scope'),
 };
@@ -23,7 +24,7 @@ function freshSession() {
     ctx: null, stream: null, sourceNode: null, worklet: null, fileMode: false,
     kind: 'mic', offEnded: null, switching: false,
     tracker: null, beats: [], queue: [], shown: null,
-    oneOffset: 0, manualOne: false, pending: null, pendingCount: 0,
+    oneOffset: 0, manualOne: false, pending: null, pendingCount: 0, oneFound: null,
     analysisTimer: 0, raf: 0, lastEst: null,
   };
 }
@@ -213,23 +214,15 @@ function analyze() {
   updateDownbeat();
 }
 
-/** Heurística del "1": dónde cae el acento de graves dentro del compás. */
+/** El "1" automático: plantillas de conga, bajo, campana y clave (downbeat.js). */
 function updateDownbeat() {
-  if (s.manualOne || !s.tracker.clock) return;
-  const acc = s.tracker.barAccents(s.beats);
-  if (!acc || acc.conf < 0.12) return;
-  const one4 = ui.oneHeuristic.value === 'tumbao' ? (acc.strongest + 1) % 4 : acc.strongest;
-  if (((s.oneOffset % 4) + 4) % 4 === one4) { s.pending = null; return; }
-
-  // entre one4 y one4+4 elegimos el más cercano al actual (no saltar 1↔5 sin motivo)
-  const dist = (a, b) => { const d = (((a - b) % 8) + 8) % 8; return Math.min(d, 8 - d); };
-  const cand = [one4, one4 + 4].sort((a, b) => dist(a, s.oneOffset) - dist(b, s.oneOffset))[0];
-  if (s.pending === cand) {
-    if (++s.pendingCount >= 3) { s.oneOffset = cand; s.pending = null; }
-  } else {
-    s.pending = cand;
-    s.pendingCount = 1;
-  }
+  const { tracker } = s;
+  if (s.manualOne || !tracker.clock) return;
+  s.oneFound = findOne(accumulate(tracker, s.beats, tracker.clock.period / tracker.countFactor));
+  const st = confirmOne({ offset: s.oneOffset, pending: s.pending, n: s.pendingCount }, s.oneFound);
+  s.oneOffset = st.offset;
+  s.pending = st.pending;
+  s.pendingCount = st.n;
 }
 
 function tapOne() {
@@ -237,7 +230,10 @@ function tapOne() {
   // el usuario toca cuando oye el 1; lo llevamos al dominio de tiempo del análisis
   const t = s.ctx.currentTime - displayOffset();
   const c = s.tracker.clock;
-  const candidates = [...s.beats.slice(-4), { t: c.next, idx: c.index }];
+  // conteos emitidos y el próximo (si el toque se adelanta un poco)
+  const next = c.lastCount != null ? { t: c.lastCount + c.period / s.tracker.countFactor, idx: c.countIndex } : null;
+  const candidates = [...s.beats.slice(-4), ...(next ? [next] : [])];
+  if (!candidates.length) return;
   const nearest = candidates.reduce((a, b) => (Math.abs(b.t - t) < Math.abs(a.t - t) ? b : a));
   s.oneOffset = ((nearest.idx % 8) + 8) % 8;
   s.manualOne = true;
@@ -264,7 +260,7 @@ function tick() {
   const { ctx, tracker } = s;
   const now = ctx.currentTime;
 
-  for (const beat of tracker.emit(now + LOOKAHEAD)) {
+  for (const beat of tracker.emitCounts(now + LOOKAHEAD)) {
     s.beats.push(beat);
     if (s.beats.length > 64) s.beats.shift();
     const at = beat.t + displayOffset();
@@ -286,7 +282,7 @@ function scheduleClick(at, idx) {
   if (n === 4 || n === 8) return;
   const osc = ctx.createOscillator();
   const g = ctx.createGain();
-  osc.frequency.value = n === 1 ? 1760 : n === 5 ? 1320 : 880;
+  osc.frequency.value = accentOf(n, ui.onMode.value) ? (n <= 2 ? 1760 : 1320) : 880;
   g.gain.setValueAtTime(0.0001, at);
   g.gain.exponentialRampToValueAtTime(0.4, at + 0.002);
   g.gain.exponentialRampToValueAtTime(0.0001, at + 0.05);
@@ -304,8 +300,7 @@ function showBeat(n) {
   if (n == null) { big.textContent = '–'; return; }
   if (pause) { big.textContent = '·'; big.classList.add('pause'); return; }
   big.textContent = n;
-  if (n === 1) big.classList.add('one');
-  if (n === 5) big.classList.add('five');
+  if (accentOf(n, ui.onMode.value)) big.classList.add(n <= 2 ? 'one' : 'five');
   void big.offsetWidth; // reinicia la animación
   big.classList.add('hit');
   setTimeout(() => big.classList.remove('hit'), 70);
@@ -343,7 +338,7 @@ function drawScope(now) {
   for (const b of s.beats) {
     if (b.t < t0) continue;
     const n = countOf(b.idx);
-    g.fillStyle = n === 1 ? '#ff5a36' : n === 5 ? '#ffb238' : '#5a4d44';
+    g.fillStyle = !accentOf(n, ui.onMode.value) ? '#5a4d44' : n <= 2 ? '#ff5a36' : '#ffb238';
     g.fillRect(x(b.t) - 1, 0, 2, H - 16);
     g.fillText(String(n), x(b.t) - 3, H - 3);
   }
@@ -421,7 +416,6 @@ ui.btnNewSong.onclick = () => {
 };
 
 try { localStorage.removeItem('tiempo.range'); } catch { /* rango viejo, ya no se usa */ }
-ui.oneHeuristic.onchange = () => { if (s) { s.manualOne = false; s.pending = null; setOneMode(); } };
 
 if ('serviceWorker' in navigator && location.hostname !== 'localhost') {
   navigator.serviceWorker.register('sw.js').catch(() => {});

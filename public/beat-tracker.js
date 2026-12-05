@@ -19,8 +19,8 @@
 //     conteos (el pulso y los intermedios equiespaciados): emitCounts().
 //     Un árbitro de octava elige countFactor (1, 2 o 4) por el contraste de
 //     onsets en la grilla de conteos contra la mitad de cada conteo.
-//  5. "El 1": heurística sobre los acentos de graves en cada posición del
-//     compás (experimental; el usuario puede fijarlo con "Marcar el 1").
+//  5. "El 1" no se decide acá: downbeat.js lo ubica con el flux por banda
+//     (bass, conga, bell) que guarda push().
 
 const lowerBound = (arr, x) => {
   let lo = 0, hi = arr.length;
@@ -717,30 +717,5 @@ export class BeatTracker {
     if (good.length < 24) return null;
     const period = fit(good).b;
     return Math.abs(period / reference - 1) < 0.03 ? period : null;
-  }
-
-  /**
-   * Acento de graves promedio en cada posición del compás (índice mod 4).
-   * beats: [{ t, idx }] — tiempos ya emitidos por el reloj.
-   */
-  barAccents(beats) {
-    const sums = [0, 0, 0, 0];
-    const counts = [0, 0, 0, 0];
-    const tLast = this.t[this.t.length - 1];
-    const tol = 0.04;
-    for (const b of beats.slice(-32)) {
-      if (b.t > tLast - tol || b.t < this.t[0] + tol) continue;
-      let i = lowerBound(this.t, b.t - tol);
-      let peak = 0;
-      for (; i < this.t.length && this.t[i] <= b.t + tol; i++) peak = Math.max(peak, this.low[i]);
-      const pos = ((b.idx % 4) + 4) % 4;
-      sums[pos] += peak;
-      counts[pos]++;
-    }
-    if (counts.some((c) => c < 2)) return null;
-    const avg = sums.map((s, i) => s / counts[i]);
-    const order = [0, 1, 2, 3].sort((a, b) => avg[b] - avg[a]);
-    const conf = avg[order[0]] > 0 ? (avg[order[0]] - avg[order[1]]) / avg[order[0]] : 0;
-    return { strongest: order[0], conf, avg };
   }
 }
