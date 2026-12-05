@@ -23,14 +23,16 @@ micrófono ─► AudioWorklet (FFT, spectral flux total + graves) ─► BeatTr
 | Parte | Archivo | Qué hace |
 |---|---|---|
 | Servidor | `server.js` | Sólo sirve los archivos de `public/`. |
-| Análisis | `public/onset-processor.js` | AudioWorklet: FFT 2048 / hop 512, flux espectral total y de graves (<180 Hz). |
-| Pulso | `public/beat-tracker.js` | Tempo por autocorrelación (con armónicos), fase por filtro comb, reloj tipo PLL, acentos por posición del compás. |
-| UI | `public/app.js` | Conteo visual, clic opcional, “Marcar el 1”, ÷2/×2, osciloscopio de onsets. |
+| Análisis | `public/onset-processor.js` | AudioWorklet: FFT 2048 / hop 512, flux espectral total y de graves (<180 Hz), y por banda: bajo 40–150 Hz, conga 200–400 Hz, campana/clave 2–5 kHz. |
+| Pulso | `public/beat-tracker.js` | Tempo por autocorrelación (con armónicos), fase por filtro comb, reloj tipo PLL en el pulso de blanca; los conteos (corcheas, 2 por pulso) se derivan con `emitCounts`; un árbitro de octava elige 1, 2 o 4 conteos por pulso (margen 15 %, confirmado, sólo ≥2 si hay golpes a mitad de pulso). |
+| El 1 | `public/downbeat.js` | Ubica el 1 con plantillas por banda en las 16 posiciones (medios conteos) del ciclo de 8 conteos; On1/On2 sólo cambia qué conteos se resaltan. |
+| UI | `public/app.js` | Conteo visual 1..8 sobre los conteos, BPM de conteo (y del pulso chico), confianza del 1, clic opcional, “Marcar el 1”, On1/On2 (se recuerda), osciloscopio de onsets. |
 
 ### Que el número caiga justo con el golpe
 
 - **Fase en vivo:** cuando el conteo está corrido se corrige entero en el próximo tiempo (un desfase grande,
-  después de confirmarlo durante un tiempo), sin repetir ni saltear números.
+  después de confirmarlo durante un tiempo), sin repetir ni saltear números; también entre conteos: ningún
+  intervalo queda fuera de ½–1½ conteo.
 - **Pausa de escucha:** en un break, sólo voces o ruido sigue contando parejo con el último tempo, sin corregir.
 - **Demora del análisis:** el pico del flux de un golpe cae ~7 ms antes del golpe (la ventana de 2048 muestras
   lo ve antes de llegar a su centro); el tracker lo compensa y afina la fase por debajo de un frame.
@@ -53,10 +55,16 @@ sigue con el último tempo y se realinea con la fuente nueva (`BeatTracker.chang
 
 Encontrar el **pulso** es un problema resuelto; encontrar **dónde está el 1** (downbeat) en salsa no lo es:
 los modelos genéricos fallan porque el acento de la salsa no cae en el 1 (bajo anticipado, conga en el 4, clave).
-La app usa una heurística: mide los acentos de graves en cada posición del compás y, en modo *tumbao*,
-asume que el acento fuerte cae en el **4** → el siguiente es el 1. Es **experimental**; por eso existe
-**“Marcar el 1”** (o barra espaciadora): tocás una vez sobre el 1 y el conteo queda fijo.
-La ambigüedad 1↔5 (qué compás de los dos empieza la frase) no se resuelve automáticamente.
+Por eso no se usa el acento de graves: se acumula la energía de ataques de tres bandas (bajo, conga abierta,
+campana/clave) en las 16 posiciones del ciclo de 8 conteos y se compara con plantillas para las 8 rotaciones:
+conga abierta en 4, 4½, 8, 8½; campana en 1, 3, 5, 7; bajo en 2½, 4, 6½, 8. Eso ubica el 1 módulo 4; la clave
+3-2 (1, 2½, 4, 6, 7) decide entre el 1 y el 5 sólo si su detección tiene confianza (si no, se queda con el más
+cercano al actual). Un cambio se confirma con 3 actualizaciones seguidas y se aplica cuando toca ese 1: el
+próximo número que se ve es 1 y fuera de eso el conteo nunca vuelve atrás. La pantalla muestra la confianza
+(“auto 72%”). Sigue existiendo **“Marcar el 1”**
+(o barra espaciadora): tocás una vez sobre el 1, se fija en el conteo más cercano y queda fijo hasta “Volver a
+1 automático”. En Ajustes, **On1/On2** sólo cambia
+qué conteos se resaltan (1 y 5, o 2 y 6), no dónde está el 1.
 
 ## Cimática de arena (`chladni.html`)
 
@@ -109,9 +117,10 @@ Ninguna da pulso **+ fase en vivo** lista para usar, por eso el tracker está es
 2. Si alguna vez interesa saber qué tema suena: AudD o ACRCloud (ver arriba), con un proxy en `server.js` para no exponer el token.
 
 ## Tempo (BPM como Virtual DJ)
-Cuenta 1 2 3 · 5 6 7 · sobre cualquier música. El BPM sigue la convención del software de DJ: se busca entre
+Cuenta 1 2 3 · 5 6 7 · sobre cualquier música. El BPM grande es el de **conteo** (lo que se baila: una salsa
+va de ~150 a 250, típico 160–220) y entre paréntesis va el del pulso que sigue el reloj. El BPM del pulso sigue la convención del software de DJ: se busca entre
 60 y 200 con preferencia alrededor de 100, y se favorece el pulso que tiene su subdivisión marcada. Así una salsa
-que Virtual DJ lee 104,68 da 104,68 (no 209, el doble, ni 140, el ritmo cruzado 4:3 de la percusión); house 128 da 128.
+que Virtual DJ lee 104,68 da un pulso de 104,68 (no 209, el doble, ni 140, el ritmo cruzado 4:3 de la percusión); house 128 da 128.
 
 **Un tema = un tempo.** Los primeros ~10 s el tempo se afina; después queda fijo para todo el tema
 (sólo ±4 %). Con el tempo fijo, el BPM exacto sale de una recta (mínimos cuadrados) sobre los beats observados:

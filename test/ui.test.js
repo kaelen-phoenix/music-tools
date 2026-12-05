@@ -167,3 +167,46 @@ test('VERSION del service worker subida', () => {
   const version = read('sw.js').match(/const VERSION = '([^']+)'/)[1];
   assert.notEqual(version, 'tiempo-v5');
 });
+
+test('BPM de conteo grande y BPM del pulso chico entre paréntesis', () => {
+  const open = html.indexOf('class="bpm-big"');
+  assert.ok(open >= 0);
+  const block = html.slice(open, html.indexOf('</div>', open));
+  assert.match(block, /id="bpm"/);
+  assert.match(block, /id="pulseBpm"/);
+  const show = fnBody('showBpm');
+  assert.match(show, /countBpm\(/);
+  assert.match(show, /ui\.bpm\.textContent/);
+  assert.match(show, /ui\.pulseBpm\.textContent = [^;]*\(/);
+});
+
+test('On1/On2 en Ajustes reemplaza a #oneHeuristic y se recuerda', () => {
+  const open = html.indexOf('<details class="settings">');
+  const settings = html.slice(open, html.indexOf('</details>', open));
+  const sel = settings.slice(settings.indexOf('<select id="onMode">'));
+  assert.ok(settings.includes('<select id="onMode">'));
+  assert.match(sel, /<option value="on1"/);
+  assert.match(sel, /<option value="on2"/);
+  assert.ok(!html.includes('id="oneHeuristic"'));
+  assert.doesNotMatch(app, /oneHeuristic|barAccents/);
+  assert.match(app, /localStorage\.setItem\('tiempo\.onMode'/);
+  assert.match(app, /accentOf\(n, ui\.onMode\.value\)/);
+});
+
+test('confianza del 1 automático y “Marcar el 1” sobre conteos', () => {
+  assert.match(fnBody('setOneMode'), /ui\.oneMode\.textContent = [^;]*auto \$\{[^;]*%/);
+  const tap = fnBody('tapOne');
+  assert.match(tap, /s\.beats/);
+  assert.match(tap, /countIndex/);
+  assert.doesNotMatch(tap, /c\.index\b/);
+  assert.ok(html.includes('id="btnTap"') && html.includes('Marcar el 1'));
+  assert.ok(html.includes('id="btnAuto"'));
+});
+
+test('el conteo usa emitCounts y el 1 nuevo se aplica cuando toca un 1', () => {
+  const tick = fnBody('tick');
+  assert.match(tick, /emitCounts\(/);
+  assert.match(tick, /numberCount\(/);
+  assert.doesNotMatch(tick, /tracker\.emit\(/);
+  assert.match(fnBody('updateDownbeat'), /\.next = /);
+});
