@@ -67,6 +67,13 @@ Se puede hacer sonar un tono (frecuencia, nota o barrido) o escuchar el micrófo
 dispositivo con el mismo selector de fuente del contador: la figura sigue el tono dominante y cada golpe
 sacude la arena (`public/chladni-audio.js`).
 
+Al revés, **foto → frecuencia**: subís o sacás una foto de una figura de Chladni y la herramienta la compara
+con las figuras simuladas (tolera arena clara u oscura, giros, ruido y recortes; `public/chladni-identify.js`).
+Muestra el modo, la frecuencia que lo produce en la placa simulada y una confianza, y con “Sonar la figura”
+la hace sonar y la simula al lado de la foto. En una placa real la frecuencia depende del tamaño, el espesor
+y el material: en “Placa real” podés cargar esos datos, o una frecuencia que ya mediste de algún modo, para
+estimarla. La foto se analiza en el navegador y no se sube a ningún servidor.
+
 ## Investigación: qué se puede reutilizar
 
 ### Detección de tempo / pulso en el navegador

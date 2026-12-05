@@ -22,12 +22,22 @@
 
     <div class="lab">
       <section class="plate-wrap">
-        <canvas id="plate" width="600" height="600"></canvas>
+        <div class="views">
+          <canvas id="plate" width="600" height="600"></canvas>
+          <img id="photoPreview" alt="Foto que se está comparando" hidden />
+        </div>
         <div id="status" class="status">Elegí una frecuencia o una nota y tocá “Sonar”</div>
         <div class="readout">
           <span>modo <b id="modeLabel">–</b></span>
           <span>frecuencia <b id="freqLabel">–</b></span>
           <span>resonancia <b id="ampLabel">–</b></span>
+        </div>
+        <div id="photoResult" class="readout photo-result" hidden>
+          <span>foto: modo <b id="photoMode">–</b></span>
+          <span>placa simulada <b id="photoFreq">–</b></span>
+          <span>confianza <b id="photoConf">–</b></span>
+          <span>placa real <b id="realFreq">–</b></span>
+          <small class="hint">En una placa real la frecuencia depende del tamaño, el espesor y el material: cargá esos datos o una frecuencia conocida en “Placa real”.</small>
         </div>
       </section>
 
@@ -55,6 +65,36 @@
         </select>
         <small id="sourceHint" class="hint" hidden></small>
         <button id="btnListen">Escuchar</button>
+        <label class="file">
+          Subir foto
+          <input id="photoInput" type="file" accept="image/*" />
+        </label>
+        <label class="file">
+          Sacar foto
+          <input id="photoCamera" type="file" accept="image/*" capture="environment" />
+        </label>
+        <small class="hint">La foto se analiza en este dispositivo: no se sube a ningún servidor.</small>
+        <button id="btnPhotoPlay" hidden>Sonar la figura</button>
+        <details class="real-plate">
+          <summary>Placa real</summary>
+          <small class="hint">La frecuencia depende del tamaño, el espesor y el material de la placa.</small>
+          <label>Lado (cm)
+            <input id="plateSide" type="number" min="1" step="0.5" placeholder="24" />
+          </label>
+          <label>Espesor (mm)
+            <input id="plateThickness" type="number" min="0.05" step="0.05" placeholder="1" />
+          </label>
+          <label>Material
+            <select id="plateMaterial"></select>
+          </label>
+          <small class="hint">O una frecuencia que ya mediste:</small>
+          <label>Modo conocido
+            <select id="calMode"></select>
+          </label>
+          <label>Frecuencia (Hz)
+            <input id="calFreq" type="number" min="1" step="1" placeholder="–" />
+          </label>
+        </details>
       </aside>
     </div>
   </main>

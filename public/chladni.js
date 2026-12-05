@@ -1,10 +1,12 @@
 // Cimática de arena: suena un tono (o se escucha el micrófono o el audio del
 // dispositivo) y la arena de una placa cuadrada simulada se junta en las líneas nodales.
+// Al revés: una foto de una figura se compara con las simuladas para saber qué modo es.
 import {
-  SIM_PLATE, plateBase, modeFrequency, modeForFrequency, vibrationAmplitude, noteToFrequency,
-  modeField, blendField, createGrains, stepGrains,
+  MODES, MATERIALS, SIM_PLATE, plateBase, modeFrequency, modeForFrequency, vibrationAmplitude, noteToFrequency,
+  realFrequency, modeField, blendField, createGrains, stepGrains,
 } from './chladni-core.js';
 import { dominantFrequency, createOnsetDetector } from './chladni-audio.js';
+import { identifyMode } from './chladni-identify.js';
 import { displayAudioSupport, pickSource, openSource, onSourceEnded } from './sources.js';
 
 const $ = (id) => document.getElementById(id);
@@ -12,6 +14,9 @@ const ui = {
   plate: $('plate'), status: $('status'), modeLabel: $('modeLabel'), freqLabel: $('freqLabel'), ampLabel: $('ampLabel'),
   freq: $('freq'), note: $('note'), btnTone: $('btnTone'), sweepFrom: $('sweepFrom'), sweepTo: $('sweepTo'),
   btnSweep: $('btnSweep'), source: $('source'), sourceHint: $('sourceHint'), btnListen: $('btnListen'),
+  photoInput: $('photoInput'), photoCamera: $('photoCamera'), photoPreview: $('photoPreview'), btnPhotoPlay: $('btnPhotoPlay'),
+  photoResult: $('photoResult'), photoMode: $('photoMode'), photoFreq: $('photoFreq'), photoConf: $('photoConf'), realFreq: $('realFreq'),
+  plateSide: $('plateSide'), plateThickness: $('plateThickness'), plateMaterial: $('plateMaterial'), calMode: $('calMode'), calFreq: $('calFreq'),
 };
 
 const F1 = plateBase(SIM_PLATE);
@@ -21,8 +26,11 @@ const FADE = 0.6; // s de la transición entre figuras
 const SWEEP_SEC = 12; // duración del barrido
 const GRAINS = matchMedia('(max-width: 520px)').matches ? 2500 : 4000;
 
+const PHOTO_MAX = 400; // lado mayor, en px, con el que se analiza la foto
+
 const setStatus = (msg) => { ui.status.textContent = msg; };
 const clampHz = (f) => Math.min(MAX_HZ, Math.max(MIN_HZ, f));
+const modeName = ({ m, n, sign }) => `(${m},${n},${sign === '-' ? '−' : '+'})`;
 
 // ---------- simulación ----------
 
@@ -85,7 +93,7 @@ function frame(ms) {
     const res = vibrationAmplitude(sim.freq, modeFrequency(sim.to, F1));
     // con música la figura sigue la nota aunque no caiga justo en la resonancia
     sim.amp = listen ? 0.6 + 0.4 * res : 0.2 + 0.8 * res;
-    ui.modeLabel.textContent = `(${to.m},${to.n},${to.sign === '-' ? '−' : '+'})`;
+    ui.modeLabel.textContent = modeName(to);
     ui.freqLabel.textContent = `${Math.round(sim.freq)} Hz`;
     ui.ampLabel.textContent = `${Math.round(res * 100)} %`;
   } else {
@@ -283,6 +291,96 @@ ui.btnListen.onclick = () => {
 
 ui.source.onchange = () => {
   if (listen) { stopListening(); startListening(); }
+};
+
+// ---------- foto → frecuencia ----------
+
+let photo = null; // {mode, simFrequency, confidence}
+
+// Lee la foto en un canvas local (achicada) y devuelve {width, height, data: RGBA}.
+async function readPhoto(file) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    const k = Math.min(1, PHOTO_MAX / Math.max(img.naturalWidth, img.naturalHeight));
+    const cv = document.createElement('canvas');
+    cv.width = Math.max(1, Math.round(img.naturalWidth * k));
+    cv.height = Math.max(1, Math.round(img.naturalHeight * k));
+    const g = cv.getContext('2d', { willReadFrequently: true });
+    g.drawImage(img, 0, 0, cv.width, cv.height);
+    ui.photoPreview.src = cv.toDataURL('image/jpeg', 0.8);
+    return g.getImageData(0, 0, cv.width, cv.height);
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+async function onPhoto(input) {
+  const file = input.files?.[0];
+  input.value = '';
+  if (!file) return;
+  setStatus('Comparando la foto con las figuras simuladas…');
+  let image;
+  try {
+    image = await readPhoto(file);
+  } catch {
+    return setStatus('No se pudo leer la foto');
+  }
+  await new Promise((r) => setTimeout(r, 30)); // deja que se pinte el aviso antes de calcular
+  photo = identifyMode(image);
+  ui.photoPreview.hidden = false;
+  ui.photoResult.hidden = false;
+  ui.btnPhotoPlay.hidden = false;
+  ui.photoMode.textContent = modeName(photo.mode);
+  ui.photoFreq.textContent = `${Math.round(photo.simFrequency)} Hz`;
+  ui.photoConf.textContent = `${Math.round(photo.confidence * 100)} %`;
+  showRealFrequency();
+  setStatus(photo.confidence < 0.3
+    ? 'No se reconoce bien la figura: probá con una foto más de frente y con la placa entera'
+    : `La foto parece el modo ${modeName(photo.mode)}: tocá “Sonar la figura” para compararla`);
+  if (!listen && !tone) aimAt(photo.simFrequency); // la simulación muestra la figura al lado
+}
+
+// Datos de placa real: calibración si hay frecuencia conocida, si no lado, espesor y material.
+function realOptions() {
+  const cal = Number(ui.calFreq.value);
+  if (ui.calFreq.value !== '') return { calibration: { mode: MODES[Number(ui.calMode.value)], freq: cal } };
+  if (ui.plateSide.value === '' && ui.plateThickness.value === '') return null;
+  return {
+    plate: {
+      L: (ui.plateSide.value === '' ? SIM_PLATE.L * 100 : Number(ui.plateSide.value)) / 100,
+      h: (ui.plateThickness.value === '' ? SIM_PLATE.h * 1000 : Number(ui.plateThickness.value)) / 1000,
+      material: ui.plateMaterial.value,
+    },
+  };
+}
+
+function showRealFrequency() {
+  if (!photo) return;
+  const opts = realOptions();
+  const f = opts && realFrequency(photo.mode, opts);
+  ui.realFreq.textContent = !opts ? 'sin datos' : f == null ? 'datos inválidos' : `≈ ${Math.round(f)} Hz`;
+}
+
+for (const [key, { label }] of Object.entries(MATERIALS)) ui.plateMaterial.add(new Option(label, key));
+ui.plateMaterial.value = SIM_PLATE.material;
+MODES.forEach((mode, i) => ui.calMode.add(new Option(modeName(mode), String(i))));
+for (const el of [ui.plateSide, ui.plateThickness, ui.plateMaterial, ui.calMode, ui.calFreq]) el.oninput = showRealFrequency;
+
+ui.photoInput.onchange = () => onPhoto(ui.photoInput);
+ui.photoCamera.onchange = () => onPhoto(ui.photoCamera);
+
+ui.btnPhotoPlay.onclick = () => {
+  if (!photo) return;
+  stopListening();
+  sweep = null;
+  ui.btnSweep.textContent = 'Barrer';
+  ui.freq.value = Math.round(photo.simFrequency);
+  ui.note.value = '';
+  playFreq(photo.simFrequency);
+  setStatus(`Sonando el modo ${modeName(photo.mode)} de la foto en la placa simulada`);
 };
 
 aimAt(Number(ui.freq.value));

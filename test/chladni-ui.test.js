@@ -67,6 +67,25 @@ test('usa la física, la transición y los golpes', () => {
   assert.match(js, /kick/);
 });
 
+test('foto → frecuencia: subir, sacar con la cámara y datos de placa real', () => {
+  assert.match(html, /<input[^>]*accept="image\/\*"/);
+  assert.match(html, /<input[^>]*capture="environment"/);
+  const side = sideBlock();
+  for (const id of ['photoInput', 'photoCamera', 'btnPhotoPlay']) assert.ok(side.includes(`id="${id}"`), `${id} no está en .side`);
+  for (const id of ['plateSide', 'plateThickness', 'plateMaterial', 'calFreq']) assert.ok(html.includes(`id="${id}"`), `falta ${id}`);
+  for (const id of ['photoMode', 'photoFreq', 'photoConf', 'realFreq']) assert.ok(html.includes(`id="${id}"`), `falta ${id}`);
+  const text = html.replace(/<[^>]+>/g, ' ');
+  for (const w of ['tamaño', 'espesor', 'material']) assert.match(text, new RegExp(w));
+  assert.match(text, /no se sube/);
+});
+
+test('la foto se analiza en el navegador', () => {
+  assert.match(js, /from '\.\/chladni-identify\.js'/);
+  assert.match(js, /getImageData\(/);
+  assert.match(js, /identifyMode\(/);
+  assert.match(js, /realFrequency\(/);
+});
+
 test('sin red', () => {
   for (const f of ['chladni.js', 'chladni-core.js', 'chladni-identify.js', 'chladni-audio.js']) {
     assert.doesNotMatch(read(f), /fetch\(|XMLHttpRequest|sendBeacon|WebSocket/, f);
