@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Tiempo · cimática de arena</title>
+  <meta name="theme-color" content="#14110f" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Tiempo" />
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
+  <link rel="icon" href="icons/icon-192.png" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <main class="chladni">
+    <header>
+      <h1>Cimática</h1>
+      <p class="sub">Arena sobre una placa que vibra: se junta en las líneas que no se mueven (figuras de Chladni)</p>
+    </header>
+
+    <div class="lab">
+      <section class="plate-wrap">
+        <canvas id="plate" width="600" height="600"></canvas>
+        <div id="status" class="status">Elegí una frecuencia o una nota y tocá “Sonar”</div>
+        <div class="readout">
+          <span>modo <b id="modeLabel">–</b></span>
+          <span>frecuencia <b id="freqLabel">–</b></span>
+          <span>resonancia <b id="ampLabel">–</b></span>
+        </div>
+      </section>
+
+      <aside class="side">
+        <a class="back" href="index.html">‹ Contador</a>
+        <label>Frecuencia (Hz)
+          <input id="freq" type="number" min="20" max="4000" step="1" value="211" />
+        </label>
+        <label>Nota
+          <select id="note" title="Pone la frecuencia de esa nota">
+            <option value="">–</option>
+          </select>
+        </label>
+        <button id="btnTone" class="primary">Sonar</button>
+        <label>Barrido de
+          <input id="sweepFrom" type="number" min="20" max="4000" step="1" value="40" />
+        </label>
+        <label>a
+          <input id="sweepTo" type="number" min="20" max="4000" step="1" value="2200" />
+        </label>
+        <button id="btnSweep">Barrer</button>
+        <select id="source" title="Qué se escucha">
+          <option value="mic" selected>Micrófono</option>
+          <option value="display">Audio del dispositivo</option>
+        </select>
+        <small id="sourceHint" class="hint" hidden></small>
+        <button id="btnListen">Escuchar</button>
+      </aside>
+    </div>
+  </main>
+  <script type="module" src="chladni.js"></script>
+</body>
+</html>

@@ -58,6 +58,15 @@ asume que el acento fuerte cae en el **4** → el siguiente es el 1. Es **experi
 **“Marcar el 1”** (o barra espaciadora): tocás una vez sobre el 1 y el conteo queda fijo.
 La ambigüedad 1↔5 (qué compás de los dos empieza la frase) no se resuelve automáticamente.
 
+## Cimática de arena (`chladni.html`)
+
+Herramienta aparte, con acceso desde la barra lateral del contador. Simula una placa cuadrada de aluminio
+(24 cm, 1 mm) con arena: cada frecuencia excita el modo (m,n) más cercano y los granos se juntan en sus
+líneas nodales, con una transición de 0.6 s al cambiar de figura (física en `public/chladni-core.js`).
+Se puede hacer sonar un tono (frecuencia, nota o barrido) o escuchar el micrófono o el audio del
+dispositivo con el mismo selector de fuente del contador: la figura sigue el tono dominante y cada golpe
+sacude la arena (`public/chladni-audio.js`).
+
 ## Investigación: qué se puede reutilizar
 
 ### Detección de tempo / pulso en el navegador
