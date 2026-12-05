@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Tiempo · cimática de arena</title>
+  <meta name="theme-color" content="#14110f" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Tiempo" />
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
+  <link rel="icon" href="icons/icon-192.png" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <main class="chladni">
+    <header>
+      <h1>Cimática</h1>
+      <p class="sub">Arena sobre una placa que vibra: se junta en las líneas que no se mueven (figuras de Chladni)</p>
+    </header>
+
+    <div class="lab">
+      <section class="plate-wrap">
+        <div class="views">
+          <canvas id="plate" width="600" height="600"></canvas>
+          <img id="photoPreview" alt="Foto que se está comparando" hidden />
+        </div>
+        <div id="status" class="status">Elegí una frecuencia o una nota y tocá “Sonar”</div>
+        <div class="readout">
+          <span>modo <b id="modeLabel">–</b></span>
+          <span>frecuencia <b id="freqLabel">–</b></span>
+          <span>resonancia <b id="ampLabel">–</b></span>
+        </div>
+        <div id="photoResult" class="readout photo-result" hidden>
+          <span>foto: modo <b id="photoMode">–</b></span>
+          <span>placa simulada <b id="photoFreq">–</b></span>
+          <span>confianza <b id="photoConf">–</b></span>
+          <span>placa real <b id="realFreq">–</b></span>
+          <small class="hint">En una placa real la frecuencia depende del tamaño, el espesor y el material: cargá esos datos o una frecuencia conocida en “Placa real”.</small>
+        </div>
+      </section>
+
+      <aside class="side">
+        <a class="back" href="index.html">‹ Contador</a>
+        <label>Frecuencia (Hz)
+          <input id="freq" type="number" min="20" max="4000" step="1" value="211" />
+        </label>
+        <label>Nota
+          <select id="note" title="Pone la frecuencia de esa nota">
+            <option value="">–</option>
+          </select>
+        </label>
+        <button id="btnTone" class="primary">Sonar</button>
+        <label>Barrido de
+          <input id="sweepFrom" type="number" min="20" max="4000" step="1" value="40" />
+        </label>
+        <label>a
+          <input id="sweepTo" type="number" min="20" max="4000" step="1" value="2200" />
+        </label>
+        <button id="btnSweep">Barrer</button>
+        <select id="source" title="Qué se escucha">
+          <option value="mic" selected>Micrófono</option>
+          <option value="display">Audio del dispositivo</option>
+        </select>
+        <small id="sourceHint" class="hint" hidden></small>
+        <button id="btnListen">Escuchar</button>
+        <label class="file">
+          Subir foto
+          <input id="photoInput" type="file" accept="image/*" />
+        </label>
+        <label class="file">
+          Sacar foto
+          <input id="photoCamera" type="file" accept="image/*" capture="environment" />
+        </label>
+        <small class="hint">La foto se analiza en este dispositivo: no se sube a ningún servidor.</small>
+        <button id="btnPhotoPlay" hidden>Sonar la figura</button>
+        <details class="real-plate">
+          <summary>Placa real</summary>
+          <small class="hint">La frecuencia depende del tamaño, el espesor y el material de la placa.</small>
+          <label>Lado (cm)
+            <input id="plateSide" type="number" min="1" step="0.5" placeholder="24" />
+          </label>
+          <label>Espesor (mm)
+            <input id="plateThickness" type="number" min="0.05" step="0.05" placeholder="1" />
+          </label>
+          <label>Material
+            <select id="plateMaterial"></select>
+          </label>
+          <small class="hint">O una frecuencia que ya mediste:</small>
+          <label>Modo conocido
+            <select id="calMode"></select>
+          </label>
+          <label>Frecuencia (Hz)
+            <input id="calFreq" type="number" min="1" step="1" placeholder="–" />
+          </label>
+        </details>
+      </aside>
+    </div>
+  </main>
+  <script type="module" src="chladni.js"></script>
+</body>
+</html>
