@@ -1,14 +1,23 @@
 // Foto → modo: compara una imagen de una figura de Chladni con las figuras simuladas.
 // Todo en el navegador (o en Node para los tests): la imagen no sale de acá.
-import { MODES, SIM_PLATE, modeField, modeFrequency, plateBase, seededRandom } from './chladni-core.js';
+import {
+  MODES, ROUND_MODES, SIM_PLATE, SIM_ROUND_PLATE, modeField, modeFrequency, plateBase, seededRandom,
+} from './chladni-core.js';
 
 // Ancho de las líneas de arena (en unidades de u), en las imágenes sintéticas y en las plantillas.
 // Con líneas finas las figuras que comparten nodos, como (1,1,+) y (0,2,−) girada 45°, se distinguen.
 // En los modos altos u cambia más rápido, así que el ancho crece con el orden para que la
-// línea no quede más fina que un par de píxeles.
+// línea no quede más fina que un par de píxeles. En la placa redonda u cambia como J_d(k·r)
+// con r = 1 en el borde (medio lado), así que 2k/π hace de √(m²+n²).
 const LINE = 0.12;
-const lineWidth = ({ m, n }) => LINE * Math.max(1, Math.hypot(m, n) / 4);
+const order = (mode) => (mode.shape === 'round' ? (2 * Math.sqrt(modeFrequency(mode, 1))) / Math.PI : Math.hypot(mode.m, mode.n));
+const lineWidth = (mode) => LINE * Math.max(1, order(mode) / 4);
 const PLATE_TONE = 0.1; // brillo de la placa sin arena; afuera de la placa es 0
+
+// ¿(x,y) está sobre la placa? La cuadrada ocupa [0,1]², la redonda el disco de radio 0.5.
+const onPlate = (mode, x, y) => (mode.shape === 'round'
+  ? (x - 0.5) * (x - 0.5) + (y - 0.5) * (y - 0.5) <= 0.25
+  : x >= 0 && x <= 1 && y >= 0 && y <= 1);
 
 // Brillo de la arena en el punto (x,y) de la placa: 1 sobre las líneas nodales.
 function sand(mode, x, y, width) {
@@ -38,7 +47,7 @@ export function renderChladniImage(mode, {
       const x = 0.5 + cos * px + sin * py;
       const y = 0.5 - sin * px + cos * py;
       let v = 0;
-      if (x >= 0 && x <= 1 && y >= 0 && y <= 1) v = PLATE_TONE + (1 - PLATE_TONE) * sand(mode, x, y, w);
+      if (onPlate(mode, x, y)) v = PLATE_TONE + (1 - PLATE_TONE) * sand(mode, x, y, w);
       if (noise > 0) v += noise * gauss();
       if (invert) v = 1 - v;
       const g = Math.round(Math.min(1, Math.max(0, v)) * 255);
@@ -66,8 +75,12 @@ const ANGLE_STEP = 4; // grados
 const SCALES = [0.8, 0.9, 1, 1.1]; // fracción de la placa que ocupa la foto (recortes de hasta 10 %)
 
 // La figura se repite al girar 90° si m+n es par; si es impar, girada 90° da el «−»,
-// que no está en el catálogo, así que hay que probar hasta 180°.
-const period = ({ m, n }) => ((m + n) % 2 === 0 ? 90 : 180);
+// que no está en el catálogo, así que hay que probar hasta 180°. La redonda con d diámetros
+// se repite (salvo el signo, que no cuenta) cada 180/d grados; con d = 0 no cambia al girar.
+const period = (mode) => {
+  if (mode.shape === 'round') return mode.d === 0 ? ANGLE_STEP : 180 / mode.d;
+  return (mode.m + mode.n) % 2 === 0 ? 90 : 180;
+};
 
 // Valor interpolado de una grilla N×N que cubre [0,1]²; 0 afuera.
 function sampleGrid(t, N, x, y) {
@@ -130,18 +143,27 @@ function signature(value) {
   return normalize(out);
 }
 
+// Los dos catálogos juntos: primero los cuadrados, después los redondos.
+const CATALOG = [...MODES, ...ROUND_MODES];
+
 let templates = null;
 function getTemplates() {
   if (templates) return templates;
-  templates = MODES.map((mode) => {
-    // arena promediada en 2×2 puntos por celda, para que las líneas finas no se pierdan
+  templates = CATALOG.map((mode) => {
+    // arena promediada en 2×2 puntos por celda, para que las líneas finas no se pierdan.
+    // Lleva el tono de la placa, como las fotos: el borde de la placa separa figuras que solo
+    // se distinguen por su forma, como (0,2,−) y ○(2,0) (las dos son una X).
     const w = lineWidth(mode);
     const grid = new Float32Array(GRID * GRID);
     for (let j = 0; j < GRID; j++) {
       for (let i = 0; i < GRID; i++) {
         let s = 0;
         for (let b = 0; b < 2; b++) {
-          for (let a = 0; a < 2; a++) s += sand(mode, (i + (a + 0.5) / 2) / GRID, (j + (b + 0.5) / 2) / GRID, w);
+          for (let a = 0; a < 2; a++) {
+            const x = (i + (a + 0.5) / 2) / GRID;
+            const y = (j + (b + 0.5) / 2) / GRID;
+            if (onPlate(mode, x, y)) s += PLATE_TONE + (1 - PLATE_TONE) * sand(mode, x, y, w);
+          }
         }
         grid[j * GRID + i] = s / 4;
       }
@@ -224,10 +246,25 @@ function fit(value, s, angles, scales) {
 const range = (from, to, step) => Array.from({ length: Math.round((to - from) / step) + 1 }, (_, i) => from + i * step);
 const byScore = (a, b) => b.score - a.score;
 
-// Identifica el modo de una foto {width, height, data: RGBA}.
-// Devuelve {mode, simFrequency, confidence, ranking}; ranking va de mejor a peor.
+// Puntaje (|Pearson|) → parecido en [0,1]. Con figuras al azar la correlación ronda 0.1–0.25;
+// con la figura correcta pasa de 0.6 (limpia) o 0.4 (girada, con ruido y recortada).
+const FLOOR = 0.25;
+const similarityOf = (score) => Math.min(1, Math.max(0, (score - FLOOR) / 0.45));
+
+// Umbral de recognized, calibrado con los tests: las figuras limpias de los dos catálogos
+// dan parecido ≥ 0.7 y confianza ≥ 0.6; el ruido y una chakana (escalones rectos que una
+// placa no produce) quedan con puntaje ≤ ~0.3, o sea parecido y confianza muy por debajo de 0.3.
+const RECOGNIZED = 0.3;
+
+const simFrequencyOf = (mode) => modeFrequency(mode, mode.shape === 'round'
+  ? plateBase(SIM_ROUND_PLATE, 'round')
+  : plateBase(SIM_PLATE));
+
+// Identifica el modo de una foto {width, height, data: RGBA} entre los modos de la placa
+// cuadrada y de la redonda. Devuelve {mode, simFrequency, confidence, recognized, matches,
+// ranking}: matches son las 3 figuras más parecidas {mode, simFrequency, similarity} y
+// ranking tiene todos los modos de los dos catálogos, de mejor a peor.
 export function identifyMode(image) {
-  const f1 = plateBase(SIM_PLATE);
   const all = getTemplates();
   const gray = centralSquare(image, GRID);
   const sig = signature((x, y) => sampleGrid(gray, GRID, 0.5 + x, 0.5 + y));
@@ -238,26 +275,28 @@ export function identifyMode(image) {
   const shortlist = bySignature.slice(0, SHORTLIST)
     .map(({ i }) => ({
       i,
-      ...fit((x, y) => sampleGrid(all[i].grid, GRID, x, y), coarse, range(0, period(MODES[i]) - ANGLE_STEP, ANGLE_STEP), SCALES),
+      ...fit((x, y) => sampleGrid(all[i].grid, GRID, x, y), coarse, range(0, period(CATALOG[i]) - ANGLE_STEP, ANGLE_STEP), SCALES),
     }))
     .sort(byScore);
   const fine = samples(centralSquare(image, FINE), FINE);
   const refined = shortlist.slice(0, TOP)
     .map(({ i, angle, scale }) => {
       const { mode, w } = all[i];
-      const value = (x, y) => (x < 0 || x > 1 || y < 0 || y > 1 ? 0 : sand(mode, x, y, w));
+      const value = (x, y) => (onPlate(mode, x, y) ? PLATE_TONE + (1 - PLATE_TONE) * sand(mode, x, y, w) : 0);
       return { i, ...fit(value, fine, range(angle - 2, angle + 2, 1), range(scale - 0.05, scale + 0.05, 0.05)) };
     })
     .sort(byScore);
   // los afinados van primero; el resto conserva el puntaje del paso anterior
   const ranking = [...refined, ...shortlist.slice(TOP), ...bySignature.slice(SHORTLIST)]
-    .map(({ i, score, angle, scale }) => ({ mode: MODES[i], score, angle, scale, simFrequency: modeFrequency(MODES[i], f1) }));
+    .map(({ i, score, angle, scale }) => ({ mode: CATALOG[i], score, angle, scale, simFrequency: simFrequencyOf(CATALOG[i]) }));
   const [first, second] = ranking;
-  // la correlación con figuras al azar ronda 0.1–0.2; con la figura correcta pasa de 0.6.
   // margin: qué parte de lo que le falta al segundo para ser perfecto cubre el primero.
   // Si el segundo queda muy cerca, la respuesta es dudosa y la confianza baja.
-  const level = Math.min(1, Math.max(0, (first.score - 0.2) / 0.5));
+  const level = similarityOf(first.score);
   const margin = Math.min(1, Math.max(0, (first.score - second.score) / Math.max(1e-6, 1 - second.score)));
   const confidence = level * (0.5 + 0.5 * margin);
-  return { mode: first.mode, simFrequency: first.simFrequency, confidence, ranking };
+  const recognized = level >= RECOGNIZED;
+  const matches = ranking.slice(0, 3)
+    .map(({ mode, simFrequency, score }) => ({ mode, simFrequency, similarity: similarityOf(score) }));
+  return { mode: first.mode, simFrequency: first.simFrequency, confidence, recognized, matches, ranking };
 }
